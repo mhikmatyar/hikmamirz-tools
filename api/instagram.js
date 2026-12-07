@@ -20,6 +20,15 @@ const MIN_FORCE = 60 * 1000;
 const LIMIT = 30; // insight diambil untuk 30 post terbaru
 const METRICS = ['views', 'reach', 'saved', 'shares'];
 
+// Metrik tambahan (konversi follower dan watch time). Diambil terpisah dan di-cache per post supaya
+// tidak menambah banyak panggilan: angka ini berubah pelan setelah post berumur beberapa jam.
+const EXTRA_METRICS = ['follows', 'profile_visits', 'ig_reels_avg_watch_time'];
+const EXTRA_TTL_RECENT = 3 * 60 * 60 * 1000; // post < 7 hari: perbarui tiap 3 jam
+const EXTRA_TTL_OLD = 24 * 60 * 60 * 1000; // post lebih lama: sekali sehari
+const EXTRA_MAX_CALLS = 40; // batas panggilan metrik tambahan per pemuatan
+const extraCache = new Map(); // id -> { at, values }
+const unsupported = new Set(); // "JENIS:metrik" yang ditolak Instagram (kode 100); tidak dicoba lagi
+
 const TYPES = { IMAGE: 'Foto', VIDEO: 'Video', CAROUSEL_ALBUM: 'Carousel' };
 
 let cache = null; // { at, data } — bertahan selama instance function masih hangat
@@ -71,6 +80,55 @@ async function insightsFor(id) {
   return out;
 }
 
+// Metrik tambahan untuk satu post. Tidak pernah menggagalkan pemuatan: kalau gagal, post tetap tampil tanpa metrik ini.
+async function extrasFor(m, budget) {
+  const isReel = m.media_product_type === 'REELS';
+  const kind = isReel ? 'REEL' : m.media_type || 'MEDIA';
+  const cached = extraCache.get(m.id);
+  const ageMs = m.timestamp ? Date.now() - Date.parse(m.timestamp) : 0;
+  const ttl = ageMs < 7 * 864e5 ? EXTRA_TTL_RECENT : EXTRA_TTL_OLD;
+  if (cached && Date.now() - cached.at < ttl) return cached.values;
+
+  const metrics = EXTRA_METRICS.filter((x) => (isReel || x !== 'ig_reels_avg_watch_time') && !unsupported.has(`${kind}:${x}`));
+  if (!metrics.length || budget.paused || budget.calls >= EXTRA_MAX_CALLS) return cached?.values || {};
+
+  const call = async (list) => {
+    budget.calls++;
+    return valuesOf(await graph(`/${m.id}/insights`, { metric: list.join(',') }));
+  };
+  let values = null;
+  try {
+    values = await call(metrics);
+  } catch (err) {
+    if (err.code === 190) throw err;
+    if (err.code === 4 || err.code === 17 || err.code === 32) {
+      budget.paused = true; // kena batas panggilan: hentikan metrik tambahan untuk pemuatan ini
+      return cached?.values || {};
+    }
+    if (err.code === 100) {
+      // Salah satu metrik tidak didukung untuk jenis post ini: coba satu-satu dan ingat yang ditolak.
+      values = {};
+      for (const metric of metrics) {
+        if (budget.calls >= EXTRA_MAX_CALLS) break;
+        try {
+          Object.assign(values, await call([metric]));
+        } catch (e) {
+          if (e.code === 190) throw e;
+          if (e.code === 100) unsupported.add(`${kind}:${metric}`);
+          else if (e.code === 4 || e.code === 17 || e.code === 32) {
+            budget.paused = true;
+            break;
+          }
+        }
+      }
+    } else {
+      return cached?.values || {};
+    }
+  }
+  extraCache.set(m.id, { at: Date.now(), values });
+  return values;
+}
+
 async function mapLimit(items, n, fn) {
   const out = new Array(items.length);
   let i = 0;
@@ -95,6 +153,8 @@ async function load() {
   ]);
   const list = media.data || [];
   const insights = await mapLimit(list, 5, (m) => insightsFor(m.id));
+  const budget = { calls: 0, paused: false };
+  const extras = await mapLimit(list, 3, (m) => extrasFor(m, budget));
   return {
     fetchedAt: new Date().toISOString(),
     account: { username: me.username, followers: me.followers_count ?? null, mediaCount: me.media_count ?? null },
@@ -111,6 +171,9 @@ async function load() {
       comments: m.comments_count ?? null,
       shares: insights[i].shares ?? null,
       saves: insights[i].saved ?? null,
+      follows: extras[i].follows ?? null,
+      visits: extras[i].profile_visits ?? null,
+      watch: extras[i].ig_reels_avg_watch_time != null ? Math.round(extras[i].ig_reels_avg_watch_time / 100) / 10 : null, // ms -> detik
     })),
   };
 }
@@ -130,7 +193,7 @@ async function refreshToken(req, res) {
   return send(res, 200, { ok: true, expiresInDays: Math.round((body.expires_in || 0) / 86400) });
 }
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   const q = new URL(req.url, 'http://localhost').searchParams;
   if (req.method !== 'GET') return send(res, 405, { error: 'method_not_allowed' });
   if (q.has('refresh_token')) return refreshToken(req, res);
@@ -160,4 +223,13 @@ module.exports = async function handler(req, res) {
     }
     return send(res, 502, { error: 'instagram_error', message: err.message });
   }
+}
+
+module.exports = handler;
+// Untuk tes saja.
+module.exports._load = load;
+module.exports._reset = () => {
+  cache = null;
+  extraCache.clear();
+  unsupported.clear();
 };

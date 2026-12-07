@@ -1660,6 +1660,7 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
 }
 
 .pulse-kpis {
+  grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)); /* 7 kotak muat satu baris di desktop */
   margin-bottom: 0;
 }
 
@@ -1996,4 +1997,26 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
     transition: none !important;
     animation-duration: 0.001s !important;
   }
+}
+
+.pulse-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.pulse-signal input {
+  width: 68px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.pulse-insights .badge {
+  margin-right: 4px;
 }
