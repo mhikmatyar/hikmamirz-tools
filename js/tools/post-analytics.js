@@ -5,6 +5,11 @@
   const HIST_KEY = 'kf-pulse-history';
   const TOPIC_KEY = 'kf-pulse-topics';
   const TOOL_KEY = 'kf-pulse-tools';
+  const SIGNAL_KEY = 'kf-pulse-signal';
+  const SIGNAL_DEFAULT = 0.01; // share rate awal yang dianggap sinyal kuat (dugaan awal, bisa diubah di Pulse)
+  const SIGNAL_MIN_VIEWS = 300; // di bawah ini terlalu sedikit untuk dibaca
+  const SIGNAL_WINDOW_H = 24; // sinyal hanya untuk post yang masih baru
+  const MIN_GROUP = 5; // minimal post di tiap sisi supaya perbandingan fitur caption dianggap cukup
   const LIVE_EVERY = 15 * 60 * 1000; // data live diperbarui tiap 15 menit selama halaman terbuka
   const HOUR = 36e5;
   const TRACK_HOURS = 72; // riwayat views per post direkam selama 72 jam pertama
@@ -208,7 +213,7 @@
       const last = s[s.length - 1];
       const gap = age < 6 * HOUR ? 10 * 60e3 : 55 * 60e3; // rapat di jam-jam awal, lalu per jam
       if (last && now - Date.parse(last[0]) < gap) continue;
-      s.push([at, p.views, p.likes ?? null]);
+      s.push([at, p.views, p.likes ?? null, p.shares ?? null, p.saves ?? null]); // 3 kolom pertama sama seperti sebelumnya
     }
   }
 
@@ -248,6 +253,60 @@
     return typical ? { ageH: at, views: last[1], typical, lift: last[1] / typical } : null;
   }
 
+  // Sinyal awal: share rate post terbaru dari snapshot terakhirnya (shares ÷ views) dibanding ambang.
+  // Snapshot lama (sebelum shares direkam) tidak punya kolom shares, jadi tidak dinilai.
+  function earlySignal(hist, p, threshold, now = Date.now()) {
+    if (!p?.date || !(threshold > 0)) return null;
+    const age = (now - Date.parse(p.date)) / HOUR;
+    if (age <= 0 || age > SIGNAL_WINDOW_H) return null;
+    const snaps = hist.snaps[postKey(p)];
+    const last = snaps?.[snaps.length - 1];
+    if (!last || last[3] == null || !last[1] || last[1] < SIGNAL_MIN_VIEWS) return null;
+    const at = (Date.parse(last[0]) - Date.parse(p.date)) / HOUR;
+    if (at < 0.5) return null; // terlalu awal untuk dibaca
+    const rate = last[3] / last[1];
+    const level = rate >= threshold ? 'hot' : rate >= threshold / 2 ? 'warm' : 'cold';
+    const staleH = (now - Date.parse(last[0])) / HOUR;
+    return { ageH: at, views: last[1], shares: last[3], rate, level, staleH: staleH > 2 ? staleH : 0 };
+  }
+
+  // ---------- fitur caption ----------
+  const FEATURES = [
+    {
+      key: 'bilingual',
+      label: 'Caption dwibahasa (EN + ID)',
+      test: (p) => /^\s*-{3,}\s*$/m.test(p.caption || '') || ((p.caption || '').includes('🇬🇧') && (p.caption || '').includes('🇮🇩')),
+    },
+    {
+      key: 'disclaimer',
+      label: 'Disclaimer fan-made / fiksi',
+      test: (p) => /fan-?made|fictional|fiksi|not official|bukan (konten )?resmi|bukan kejadian asli|ai-generated/i.test(p.caption || ''),
+    },
+    { key: 'question', label: 'Ada pertanyaan ke penonton', test: (p) => /\?/.test(p.caption || '') },
+    { key: 'link', label: 'Ada link', test: (p) => /https?:\/\//i.test(p.caption || '') },
+    { key: 'long', label: 'Caption panjang (> 400 karakter)', test: (p) => (p.caption || '').length > 400 },
+    { key: 'tool', label: 'Menyebut tool AI / sponsor', test: (p, hasTool) => !!hasTool?.(p) },
+  ];
+
+  // Median views post dengan vs tanpa tiap fitur. Korelasi, bukan bukti sebab-akibat.
+  function captionFeatures(list, hasTool) {
+    return FEATURES.map((f) => {
+      const w = [];
+      const wo = [];
+      for (const p of list) (f.test(p, hasTool) ? w : wo).push(score(p));
+      const medWith = median(w);
+      const medWithout = median(wo);
+      const lift = medWith != null && medWithout ? medWith / medWithout : null;
+      const enough = w.length >= MIN_GROUP && wo.length >= MIN_GROUP;
+      let verdict;
+      if (!enough) verdict = { label: 'Belum cukup data', cls: '' };
+      else if (lift >= 1.3) verdict = { label: 'Lebih tinggi', cls: 'badge-good' };
+      else if (lift <= 1 / 1.3) verdict = { label: 'Lebih rendah', cls: 'badge-warn' };
+      else verdict = { label: 'Setara', cls: '' };
+      return { key: f.key, label: f.label, nWith: w.length, nWithout: wo.length, medWith, medWithout, lift, verdict };
+    });
+  }
+
   // ---------- indikator "dibanding biasanya" (seperti Instagram Insights) ----------
   function quantile(sorted, q) {
     const pos = (sorted.length - 1) * q;
@@ -284,6 +343,19 @@
     const link = (p, n = 60) => `<button class="linkish" data-detail="${escapeHtml(postKey(p))}">“${escapeHtml(shortCaption(p, n))}”</button>`;
 
     const newest = [...all].filter((p) => p.date).sort((a, b) => b.date.localeCompare(a.date))[0];
+    const sig = earlySignal(hist, newest, ctx.signal);
+    if (sig) {
+      const h = sig.ageH < 1 ? `${Math.round(sig.ageH * 60)} menit` : `${Math.round(sig.ageH)} jam`;
+      const base = `${link(newest, 40)}: share rate <strong>${pct(sig.rate)}</strong> (${nf.format(sig.shares)} share dari ${fmt(sig.views)} views) di ${h} pertama`;
+      const stale = sig.staleH ? ` Data terakhir ${Math.round(sig.staleH)} jam lalu; buka Pulse lagi untuk angka terbaru.` : '';
+      if (sig.level === 'hot') {
+        out.push(`<span class="badge badge-good">Sinyal awal kuat</span> ${base}, di atas ambang ${pct(ctx.signal)}. Layak didorong sekarang: balas komentar, bagikan ke Stories, dan pertimbangkan menunda upload berikutnya beberapa jam.${stale}`);
+      } else if (sig.level === 'warm') {
+        out.push(`<span class="badge">Sinyal awal sedang</span> ${base}, di bawah ambang ${pct(ctx.signal)}. Pantau lagi dalam 1–2 jam.${stale}`);
+      } else {
+        out.push(`<span class="badge badge-warn">Sinyal awal rendah</span> ${base}. Belum ada tanda menyebar; tidak perlu didorong, fokus ke post berikutnya.${stale}`);
+      }
+    }
     const v = velocity(hist, all, newest);
     if (v) {
       const h = v.ageH < 1 ? `${Math.round(v.ageH * 60)} menit` : `${Math.round(v.ageH)} jam`;
@@ -531,10 +603,12 @@
       store(RULES_VER_KEY, String(RULES_VERSION));
       const rulesFor = (kind) => parseTopics(ruleText[kind]);
       const groupsOf = (p, kind) => topicsOf(p, rulesFor(kind), GROUPS[kind].fallback);
+      let signal = load(SIGNAL_KEY, SIGNAL_DEFAULT);
+      if (!(Number.isFinite(signal) && signal > 0 && signal <= 0.5)) signal = SIGNAL_DEFAULT;
       let live = load(LIVE_KEY, null); // { key, lastAt, account }
       if (live && !posts.length) live.lastAt = null; // ambil ulang segera kalau riwayat kosong
       let liveBusy = false;
-      const state = { range: 'all', sort: 'date', dir: -1, log: false, group: 'topic', filter: null, rulesOpen: false }; // filter: { kind, name }
+      const state = { range: 'all', sort: 'date', dir: -1, log: false, group: 'topic', filter: null, rulesOpen: false, featTopic: 'all' }; // filter: { kind, name }
       const charts = [];
 
       el.innerHTML = `
@@ -864,7 +938,21 @@
             state.sort === key ? (state.dir > 0 ? ' ↑' : ' ↓') : ''
           }</button></th>`;
         const followerChart = hist.followers.length >= 2 && Date.parse(hist.followers.at(-1)[0]) - Date.parse(hist.followers[0][0]) >= HOUR;
-        const insightItems = list.length ? insights({ list, med, followers, hist, all: posts }) : [];
+        const insightItems = list.length ? insights({ list, med, followers, hist, all: posts, signal }) : [];
+        const toolRules = rulesFor('tool');
+        const hasTool = (p) => topicsOf(p, toolRules, GROUPS.tool.fallback)[0] !== GROUPS.tool.fallback;
+        // Bandingkan hanya satu jenis post kalau satu jenis mendominasi (>= 70%), supaya Foto/Carousel tidak mengacaukan Reels.
+        const typeCount = new Map();
+        for (const p of list) typeCount.set(p.type || '', (typeCount.get(p.type || '') || 0) + 1);
+        const [domType, domN] = [...typeCount.entries()].sort((a, b) => b[1] - a[1])[0] || ['', 0];
+        const sameType = !!domType && domN / list.length >= 0.7 && domN < list.length;
+        const featBase = sameType ? list.filter((p) => (p.type || '') === domType) : list;
+        const featTopics = topicStats(featBase, rulesFor('topic'), med, GROUPS.topic.fallback, GROUPS.topic.fallbackVerdict)
+          .filter((t) => t.name !== GROUPS.topic.fallback && t.n >= 2 * MIN_GROUP)
+          .map((t) => t.name);
+        if (state.featTopic !== 'all' && !featTopics.includes(state.featTopic)) state.featTopic = 'all';
+        const featList = state.featTopic === 'all' ? featBase : featBase.filter((p) => groupsOf(p, 'topic').includes(state.featTopic));
+        const featRows = captionFeatures(featList, hasTool);
 
         dash.innerHTML = `
           <div class="stack">
@@ -899,9 +987,12 @@
             ${HTUtil.block({
               icon: 'eye',
               title: 'Insight',
-              body: insightItems.length
-                ? `<ul class="pulse-insights">${insightItems.map((t) => `<li>${t}</li>`).join('')}</ul>`
-                : '<p class="help">Insight muncul setelah ada cukup post untuk dibandingkan.</p>',
+              actions: `<label class="pulse-signal" title="Share rate awal post baru yang dianggap sinyal kuat">Ambang sinyal awal <input type="number" data-ref="signal" min="0.1" max="50" step="0.1" value="${(signal * 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}" aria-label="Ambang sinyal awal, persen share rate"> %</label>`,
+              body: `${
+                insightItems.length
+                  ? `<ul class="pulse-insights">${insightItems.map((t) => `<li>${t}</li>`).join('')}</ul>`
+                  : '<p class="help">Insight muncul setelah ada cukup post untuk dibandingkan.</p>'
+              }<p class="help pulse-note">Sinyal awal membaca share rate post terbaru selama ${SIGNAL_WINDOW_H} jam pertama (minimal ${SIGNAL_MIN_VIEWS} views) dan hanya muncul untuk post yang diunggah setelah Pulse tersambung. Ambang 1% masih dugaan dari data post yang sudah selesai; ubah sesuai pengamatanmu.</p>`,
             })}
             ${HTUtil.block({
               icon: 'tag',
@@ -940,6 +1031,32 @@
                 <p class="help pulse-note"><strong>Lanjutkan</strong>: median views ≥ 1,3× keseluruhan, atau setara tapi share rate ≥ 1,5× median. <strong>Kurangi</strong>: ≤ 0,7×. <strong>Uji lagi</strong>: di antaranya. Butuh minimal 2 post per kelompok. “${G.fallback}” ${
                   state.group === 'tool' ? 'jadi pembanding untuk melihat apakah post dengan tool/sponsor lebih baik' : 'berisi post yang tidak cocok dengan topik mana pun'
                 }.</p>`,
+            })}
+            ${HTUtil.block({
+              icon: 'fileText',
+              title: 'Fitur caption',
+              actions: `<label class="control control-select">${icon('tag', 18)}
+                <select data-ref="feat-topic" aria-label="Bandingkan di dalam">
+                  ${opt('all', 'Semua post', state.featTopic)}${featTopics.map((t) => `<option value="${escapeHtml(t)}"${t === state.featTopic ? ' selected' : ''}>${escapeHtml(t)}</option>`).join('')}
+                </select>
+              </label>`,
+              body: `<div class="pulse-table-wrap"><table class="pulse-table pulse-features">
+                  <thead><tr><th>Fitur</th><th class="num">Dengan</th><th class="num">Median ${hasViews ? 'views' : 'likes'}</th><th class="num">Tanpa</th><th class="num">Median ${hasViews ? 'views' : 'likes'}</th><th class="num">Selisih</th><th>Hasil</th></tr></thead>
+                  <tbody>${featRows
+                    .map(
+                      (f) => `<tr>
+                        <td>${escapeHtml(f.label)}</td>
+                        <td class="num">${f.nWith}</td>
+                        <td class="num">${fmt(f.medWith)}</td>
+                        <td class="num">${f.nWithout}</td>
+                        <td class="num">${fmt(f.medWithout)}</td>
+                        <td class="num">${times(f.lift)}</td>
+                        <td><span class="badge ${f.verdict.cls}">${f.verdict.label}</span></td>
+                      </tr>`
+                    )
+                    .join('')}</tbody>
+                </table></div>
+                <p class="help pulse-note">Membandingkan median post dengan dan tanpa tiap fitur${sameType ? `, hanya untuk ${escapeHtml(domType)} (${featBase.length} post) supaya tidak tercampur format lain` : ''}. Hasil baru dianggap cukup kalau tiap sisi minimal ${MIN_GROUP} post. Pilih satu topik di kanan atas untuk menyingkirkan pengaruh topik (misalnya Liverpool umumnya lebih ramai dari topik lain). Ini korelasi, bukan bukti sebab-akibat; uji dulu dengan beberapa post sebelum dijadikan aturan.</p>`,
             })}
             ${
               followerChart
@@ -1032,6 +1149,18 @@
           ruleText[state.group] = $('rules-text').value.trim() || G.def;
           store(G.key, ruleText[state.group]);
           state.filter = null;
+          render();
+        });
+        $('signal').addEventListener('change', (e) => {
+          const v = parseFloat(e.target.value) / 100;
+          if (Number.isFinite(v) && v > 0 && v <= 0.5) {
+            signal = v;
+            store(SIGNAL_KEY, v);
+          }
+          render();
+        });
+        $('feat-topic').addEventListener('change', (e) => {
+          state.featTopic = e.target.value;
           render();
         });
         $('rules-reset').addEventListener('click', () => {

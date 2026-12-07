@@ -20,6 +20,8 @@ Kumpulan tools yang berjalan langsung di browser (browser-native toolkit). Tidak
   - grafik views per post, dengan post ≥ 2× median ditandai;
   - insight otomatis: kecepatan awal post terbaru dibanding biasanya, share/save rate, jangkauan di luar followers, rewatch, serta hari dan jam terbaik;
   - **Kelompok post**, dengan tab **Topik** dan **Tool / Sponsor**. Post dikelompokkan dari kata kunci di caption, dengan saran Lanjutkan / Uji lagi / Kurangi. Tool/sponsor dikenali dari penyebutan seperti "Created with @syntx_global"; post tanpa tool masuk "Tidak ada sponsor" sebagai pembanding. Aturan tiap tab bisa diubah lewat "Atur topik" / "Atur tool", dan klik nama kelompok untuk memfilter tabel post;
+  - **Sinyal awal**: untuk post baru (24 jam pertama), Pulse membaca share rate dari rekaman per jam dan memberi tanda kuat / sedang / rendah dibanding ambang (bawaan 1%, bisa diubah di kartu Insight). Hanya muncul untuk post yang diunggah setelah Pulse tersambung, karena shares baru direkam sejak versi ini;
+  - **Fitur caption**: membandingkan median views post dengan dan tanpa fitur caption (dwibahasa, disclaimer fan-made, pertanyaan, link, caption panjang, menyebut tool). Hasil baru dianggap cukup kalau tiap sisi minimal 5 post. Hanya satu jenis post (misalnya Reel) yang dibandingkan kalau jenis itu mendominasi, dan bisa dipersempit ke satu topik supaya pengaruh topik tidak tercampur;
   - grafik pertumbuhan followers;
   - tabel semua post dengan ikon detail. Panel detail menampilkan semua angka, rasio dibanding median, topik, dan kurva views sejak diunggah.
 
