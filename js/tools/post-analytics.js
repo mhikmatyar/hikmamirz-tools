@@ -12,25 +12,75 @@
   const OUTLIER = 2; // post dianggap menonjol kalau views-nya >= 2x median
   const METRICS = ['views', 'reach', 'likes', 'comments', 'shares', 'saves'];
 
-  // Satu baris per topik: "Nama: kata kunci, kata kunci". Dicocokkan ke caption dan hashtag.
+  // Satu baris per topik: "Nama: kata kunci, kata kunci". Dicocokkan ke caption dan hashtag
+  // (awal kata, jadi "dreamina" juga cocok dengan "#dreaminacreators").
+  const RULES_VERSION = 2;
+  const RULES_VER_KEY = 'kf-pulse-rules-v';
+
   const DEFAULT_TOPICS = [
-    'Liverpool: liverpool, anfield, lfc, ynwa, arne slot, salah, jota',
-    'Timnas Indonesia: indonesia, timnas, garuda, 🇮🇩, pssi, paes, ragnar',
-    'Antar-negara: world cup, piala dunia, england, germany, japan, uruguay, netherlands, brazil, argentina, france, spain, portugal',
-    'Real Madrid & Barcelona: real madrid, madrid, mourinho, barcelona, barca, raphinha',
-    'Komedi: 😂, 🤣, lol, funny, meme, found their true calling',
+    'Liverpool: liverpool, anfield, lfc, ynwa, arne slot, salah, jota, barcola, barkola, wirtz, isak, szoboszlai, alisson, mac allister, ngumoha, frimpong, kerkez, joe gomez',
+    'Man United: man united, manchester united, manutd, mufc, old trafford, carrick, pochettino',
+    'Arsenal & Man City: arsenal, manchester city, man city, mancity, haaland, guardiola',
+    'Real Madrid & Barcelona: real madrid, madrid, mourinho, barcelona, barca, barça, raphinha, yamal, cucurella, vinicius, vini, mbapp',
+    'Liga Champions: ucl, champions league, championsleague',
+    'Ballon d\'Or: ballon, ballondor',
+    'Antar-negara: world cup, piala dunia, england, germany, japan, uruguay, netherlands, brazil, argentina, france, spain, portugal, denmark, singapore',
+    'Timnas Indonesia: timnas, garuda, pssi, paes, ragnar oratmangoen',
+    'Liga Indonesia: persib, persebaya, bobotoh, bonek, liga 1, wak haji',
+    'Non-bola & original: gta, ken arok, gandring, pasang pertama, low tide, grandma',
+    'Komedi: 😂, 🤣, lol, funny, meme, found their true calling, parodi, parody, comedy, ngakak',
   ].join('\n');
 
   // Tool AI / sponsor (CPP) yang disebut di caption, format sama dengan topik.
   const DEFAULT_TOOLS = [
     'Syntx: syntx, @syntx_global, @syntx_creators, mirza15',
     'PixVerse: pixverse, @pixversecreators, @pixverse_official',
+    'Dreamina: dreamina',
+    'Wizstar: wizstar',
+    'Pollo AI: pollo',
+    'oiioii: oiioii',
+    'Pippit: pippit',
+    'WaveSpeed: wavespeed',
+    'Xelta: xelta, thexelta',
+    'ElevenLabs: elevenlabs, elevencreative',
     'Flova: flova',
     'Kling: kling',
     'Hailuo: hailuo, minimax',
     'Higgsfield: higgsfield',
     'Runway: runway',
   ].join('\n');
+
+  // Daftar bawaan versi lama. Kalau yang tersimpan di browser masih persis ini,
+  // otomatis diganti daftar baru; kalau sudah diubah sendiri, hanya baris baru yang ditambahkan.
+  const LEGACY_DEFAULTS = {
+    topic: [
+      'Liverpool: liverpool, anfield, lfc, ynwa, arne slot, salah, jota',
+      'Timnas Indonesia: indonesia, timnas, garuda, 🇮🇩, pssi, paes, ragnar',
+      'Antar-negara: world cup, piala dunia, england, germany, japan, uruguay, netherlands, brazil, argentina, france, spain, portugal',
+      'Real Madrid & Barcelona: real madrid, madrid, mourinho, barcelona, barca, raphinha',
+      'Komedi: 😂, 🤣, lol, funny, meme, found their true calling',
+    ].join('\n'),
+    tool: [
+      'Syntx: syntx, @syntx_global, @syntx_creators, mirza15',
+      'PixVerse: pixverse, @pixversecreators, @pixverse_official',
+      'Flova: flova',
+      'Kling: kling',
+      'Hailuo: hailuo, minimax',
+      'Higgsfield: higgsfield',
+      'Runway: runway',
+    ].join('\n'),
+  };
+
+  // Gabungkan aturan tersimpan dengan bawaan baru tanpa menimpa suntingan pengguna.
+  function migrateRules(saved, legacy, current) {
+    if (saved == null) return null; // belum pernah disimpan: pakai bawaan baru
+    if (saved.trim() === legacy.trim()) return null; // masih bawaan lama: pakai bawaan baru
+    const have = new Set(parseTopics(saved).map((r) => r.name.toLowerCase()));
+    const add = parseTopics(current)
+      .filter((r) => !have.has(r.name.toLowerCase()))
+      .map((r) => `${r.name}: ${r.words.join(', ')}`);
+    return add.length ? `${saved.trim()}\n${add.join('\n')}` : saved;
+  }
 
   const GROUPS = {
     topic: { label: 'Topik', noun: 'topik', key: TOPIC_KEY, def: DEFAULT_TOPICS, fallback: 'Lainnya', fallbackVerdict: '–' },
@@ -467,11 +517,18 @@
       const ruleText = {};
       for (const [kind, g] of Object.entries(GROUPS)) {
         try {
-          ruleText[kind] = localStorage.getItem(g.key) ?? g.def;
+          let saved = localStorage.getItem(g.key);
+          if (saved != null && Number(localStorage.getItem(RULES_VER_KEY)) < RULES_VERSION) {
+            const merged = migrateRules(saved, LEGACY_DEFAULTS[kind], g.def);
+            store(g.key, merged); // null = hapus, supaya bawaan baru berlaku
+            saved = merged;
+          }
+          ruleText[kind] = saved ?? g.def;
         } catch (_) {
           ruleText[kind] = g.def;
         }
       }
+      store(RULES_VER_KEY, String(RULES_VERSION));
       const rulesFor = (kind) => parseTopics(ruleText[kind]);
       const groupsOf = (p, kind) => topicsOf(p, rulesFor(kind), GROUPS[kind].fallback);
       let live = load(LIVE_KEY, null); // { key, lastAt, account }
