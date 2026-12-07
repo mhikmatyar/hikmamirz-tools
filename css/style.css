@@ -1660,6 +1660,7 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
 }
 
 .pulse-kpis {
+  grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)); /* 7 kotak muat satu baris di desktop */
   margin-bottom: 0;
 }
 

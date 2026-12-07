@@ -185,13 +185,14 @@
         const m = median(ps.map(score));
         const lift = med ? m / med : null;
         const share = median(ps.map(RATES.share.fn));
+        const hits = med ? ps.filter((p) => score(p) >= med * OUTLIER).length : 0; // post menonjol (>= OUTLIER x median)
         let verdict;
         if (name === fallback) verdict = { label: fallbackVerdict, cls: '' }; // kelompok sisa, bukan pilihan konten
         else if (ps.length < 2) verdict = { label: 'Butuh data', cls: '' };
         else if (lift >= 1.3 || (lift >= 1 && shareMed && share >= shareMed * 1.5)) verdict = { label: 'Lanjutkan', cls: 'badge-good' };
         else if (lift <= 0.7) verdict = { label: 'Kurangi', cls: 'badge-warn' };
         else verdict = { label: 'Uji lagi', cls: '' };
-        return { name, n: ps.length, median: m, lift, share, save: median(ps.map(RATES.save.fn)), er: median(ps.map(engagement)), verdict };
+        return { name, n: ps.length, median: m, lift, hits, hitRate: ps.length ? hits / ps.length : null, share, save: median(ps.map(RATES.save.fn)), er: median(ps.map(engagement)), verdict };
       })
       .sort((a, b) => (a.name === fallback) - (b.name === fallback) || b.median - a.median);
   }
@@ -926,6 +927,8 @@
           const first = hist.followers.find((f) => Date.parse(f[0]) >= since);
           return first && followers != null ? followers - first[1] : null;
         })();
+        const accountHits = med ? list.filter((p) => score(p) >= med * OUTLIER).length : 0;
+        const accountHitRate = list.length ? accountHits / list.length : null;
         const G = GROUPS[state.group];
         const groupRows = topicStats(list, rulesFor(state.group), med, G.fallback, G.fallbackVerdict);
         const tableList = state.filter ? list.filter((p) => groupsOf(p, state.filter.kind).includes(state.filter.name)) : list;
@@ -976,6 +979,7 @@
               <div class="stat"><span class="stat-label">Median per post</span><span class="stat-val">${fmt(med)}</span></div>
               <div class="stat"><span class="stat-label">Rata-rata engagement</span><span class="stat-val">${pct(ers.length ? ers.reduce((a, b) => a + b, 0) / ers.length : null)}</span></div>
               <div class="stat"><span class="stat-label">Median share rate</span><span class="stat-val">${pct(shareMed)}</span></div>
+              <div class="stat" title="Persen post dengan views ≥ ${OUTLIER}× median"><span class="stat-label">Hit rate</span><span class="stat-val">${pct(accountHitRate)}</span><span class="dim">${accountHits} dari ${list.length} post</span></div>
             </div>
             ${HTUtil.block({
               icon: 'gauge',
@@ -1013,7 +1017,7 @@
                   </div>
                 </div>
                 <div class="pulse-table-wrap"><table class="pulse-table pulse-topics">
-                  <thead><tr><th>${G.label}</th><th class="num">Post</th><th class="num">Median views</th><th class="num">vs median</th><th class="num">Share rate</th><th class="num">Save rate</th><th>Saran</th></tr></thead>
+                  <thead><tr><th>${G.label}</th><th class="num">Post</th><th class="num">Median views</th><th class="num">vs median</th><th class="num" title="Persen post di kelompok ini yang views-nya ≥ ${OUTLIER}× median keseluruhan">Hit rate</th><th class="num">Share rate</th><th class="num">Save rate</th><th>Saran</th></tr></thead>
                   <tbody>${groupRows
                     .map(
                       (t) => `<tr class="${isActive(t.name) ? 'is-active' : ''}">
@@ -1021,6 +1025,7 @@
                         <td class="num">${t.n}</td>
                         <td class="num">${fmt(t.median)}</td>
                         <td class="num">${times(t.lift)}</td>
+                        <td class="num" title="${t.hits} dari ${t.n} post menembus ${OUTLIER}× median">${t.hits}/${t.n} · ${pct(t.hitRate)}</td>
                         <td class="num">${pct(t.share)}</td>
                         <td class="num">${pct(t.save)}</td>
                         <td><span class="badge ${t.verdict.cls}">${t.verdict.label}</span></td>
@@ -1028,7 +1033,7 @@
                     )
                     .join('')}</tbody>
                 </table></div>
-                <p class="help pulse-note"><strong>Lanjutkan</strong>: median views ≥ 1,3× keseluruhan, atau setara tapi share rate ≥ 1,5× median. <strong>Kurangi</strong>: ≤ 0,7×. <strong>Uji lagi</strong>: di antaranya. Butuh minimal 2 post per kelompok. “${G.fallback}” ${
+                <p class="help pulse-note"><strong>Hit rate</strong> = persen post di kelompok yang views-nya ≥ ${OUTLIER}× median keseluruhan (angka akun: ${pct(accountHitRate)}). Median bisa menutupi satu-dua post yang meledak, hit rate menunjukkan seberapa sering kelompok itu menghasilkan post menonjol. Kelompok kecil gampang meleset, jadi lihat juga jumlah post-nya. <strong>Lanjutkan</strong>: median views ≥ 1,3× keseluruhan, atau setara tapi share rate ≥ 1,5× median. <strong>Kurangi</strong>: ≤ 0,7×. <strong>Uji lagi</strong>: di antaranya. Butuh minimal 2 post per kelompok. “${G.fallback}” ${
                   state.group === 'tool' ? 'jadi pembanding untuk melihat apakah post dengan tool/sponsor lebih baik' : 'berisi post yang tidak cocok dengan topik mana pun'
                 }.</p>`,
             })}

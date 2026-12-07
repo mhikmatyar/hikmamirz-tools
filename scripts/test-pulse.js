@@ -10,7 +10,7 @@ let src = fs.readFileSync(file, 'utf8');
 const end = src.lastIndexOf('})();');
 src =
   src.slice(0, end) +
-  ';globalThis.__pulse={parseTopics,topicsOf,migrateRules,DEFAULT_TOPICS,DEFAULT_TOOLS,LEGACY_DEFAULTS,earlySignal,captionFeatures,recordHistory,postKey,MIN_GROUP};' +
+  ';globalThis.__pulse={parseTopics,topicsOf,migrateRules,DEFAULT_TOPICS,DEFAULT_TOOLS,LEGACY_DEFAULTS,earlySignal,captionFeatures,recordHistory,postKey,MIN_GROUP,topicStats};' +
   src.slice(end);
 const ctx = { HTUtil: { icon() {}, escapeHtml: (x) => x }, HT: { register() {} }, localStorage: {}, Intl, console };
 ctx.globalThis = ctx;
@@ -115,5 +115,27 @@ assert.ok(det('x'.repeat(401), 'long'));
 assert.ok(!det('x'.repeat(400), 'long'));
 assert.ok(det('Dibuat dengan @tool', 'tool'));
 assert.ok(!det('Tanpa apa-apa', 'tool'));
+
+// ---------- hit rate ----------
+// median keseluruhan 1000; hit = views >= 2000
+const hp = (views, caption) => ({ views, caption });
+const hitList = [
+  hp(1000, 'netral'), hp(900, 'netral'), hp(1100, 'netral'), hp(1000, 'netral'), hp(800, 'netral'), hp(1200, 'netral'),
+  hp(5000, 'alpha'), hp(4000, 'alpha'), hp(900, 'alpha'), hp(800, 'alpha'),
+  hp(3000, 'beta'), hp(900, 'beta'),
+];
+const rules = P.parseTopics('Alpha: alpha\nBeta: beta');
+const overall = [...hitList.map((q) => q.views)].sort((a, b) => a - b);
+const overallMed = (overall[5] + overall[6]) / 2;
+const st = P.topicStats(hitList, rules, overallMed, 'Lainnya', '–');
+const g = (n) => st.find((r) => r.name === n);
+assert.strictEqual(g('Alpha').n, 4);
+assert.strictEqual(g('Alpha').hits, 2);
+assert.strictEqual(g('Alpha').hitRate, 0.5);
+assert.strictEqual(g('Beta').hits, 1);
+assert.strictEqual(g('Beta').hitRate, 0.5);
+assert.strictEqual(g('Lainnya').hits, 0, 'kelompok sisa tanpa post menonjol');
+assert.strictEqual(g('Lainnya').hitRate, 0);
+assert.strictEqual(P.topicStats(hitList, rules, null, 'Lainnya', '–')[0].hits, 0, 'tanpa median tidak ada hit');
 
 console.log('pulse OK');
