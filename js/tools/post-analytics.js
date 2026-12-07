@@ -121,6 +121,9 @@
   const fdatetime = (iso) =>
     iso ? new Date(iso).toLocaleString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–';
   const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(Math.abs(n));
+  const fmt1 = (n) => (n == null ? '–' : n.toLocaleString('id-ID', { maximumFractionDigits: 2 }));
+  // Follower baru per 1.000 views. Kosong kalau Instagram belum memberi angka follows untuk post itu.
+  const followRate = (p) => (p.follows != null && p.views ? (p.follows / p.views) * 1000 : null);
 
   function shortCaption(p, n = 90) {
     const c = (p.caption || p.url || 'Tanpa keterangan').replace(/\s+/g, ' ').trim();
@@ -192,7 +195,7 @@
         else if (lift >= 1.3 || (lift >= 1 && shareMed && share >= shareMed * 1.5)) verdict = { label: 'Lanjutkan', cls: 'badge-good' };
         else if (lift <= 0.7) verdict = { label: 'Kurangi', cls: 'badge-warn' };
         else verdict = { label: 'Uji lagi', cls: '' };
-        return { name, n: ps.length, median: m, lift, hits, hitRate: ps.length ? hits / ps.length : null, share, save: median(ps.map(RATES.save.fn)), er: median(ps.map(engagement)), verdict };
+        return { name, n: ps.length, median: m, lift, hits, hitRate: ps.length ? hits / ps.length : null, follow: median(ps.map(followRate)), share, save: median(ps.map(RATES.save.fn)), er: median(ps.map(engagement)), verdict };
       })
       .sort((a, b) => (a.name === fallback) - (b.name === fallback) || b.median - a.median);
   }
@@ -308,6 +311,69 @@
     });
   }
 
+  // ---------- waktu terhadap laga ----------
+  const MATCH_KEY = 'kf-pulse-matches';
+  const MATCH_WINDOW_H = 72; // post lebih dari 72 jam setelah laga dianggap tidak terkait
+  const MATCH_BUCKETS = [
+    { label: 'Saat / menjelang laga (≤ 3 jam sebelum peluit akhir)', test: (h) => h < 0 },
+    { label: '0–3 jam setelah laga', test: (h) => h >= 0 && h < 3 },
+    { label: '3–6 jam setelah laga', test: (h) => h >= 3 && h < 6 },
+    { label: '6–12 jam setelah laga', test: (h) => h >= 6 && h < 12 },
+    { label: '12–24 jam setelah laga', test: (h) => h >= 12 && h < 24 },
+    { label: '1–3 hari setelah laga', test: (h) => h >= 24 && h <= MATCH_WINDOW_H },
+  ];
+  const NO_MATCH = 'Tidak terkait laga';
+
+  // Satu laga per baris: "2026-12-03 02:00 | Liverpool vs Sunderland" (jam peluit akhir, WIB). Baris lain diabaikan.
+  function parseMatches(text) {
+    const out = [];
+    for (const line of String(text || '').split('\n')) {
+      const m = /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})\s*(?:[|;,]\s*(.*?))?\s*$/.exec(line);
+      if (!m) continue;
+      const end = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 7, +m[5]); // WIB = UTC+7
+      if (Number.isFinite(end)) out.push({ end, label: (m[6] || '').trim() });
+    }
+    return out.sort((a, b) => a.end - b.end);
+  }
+
+  // Hubungan sebuah post dengan laga: jam sejak peluit akhir (negatif = diunggah sebelum peluit akhir).
+  function matchContext(p, matches) {
+    if (!p?.date || !matches?.length) return null;
+    const t = Date.parse(p.date);
+    if (!Number.isFinite(t)) return null;
+    const next = matches.find((m) => m.end > t);
+    if (next && (next.end - t) / HOUR <= 3) return { match: next, hours: (t - next.end) / HOUR };
+    const prev = [...matches].reverse().find((m) => m.end <= t);
+    if (prev && (t - prev.end) / HOUR <= MATCH_WINDOW_H) return { match: prev, hours: (t - prev.end) / HOUR };
+    return null;
+  }
+
+  function matchBuckets(list, matches, med) {
+    if (!matches.length) return [];
+    const groups = new Map([...MATCH_BUCKETS.map((b) => [b.label, []]), [NO_MATCH, []]]);
+    for (const p of list) {
+      const c = matchContext(p, matches);
+      const b = c && MATCH_BUCKETS.find((x) => x.test(c.hours));
+      groups.get(b ? b.label : NO_MATCH).push(p);
+    }
+    return [...groups.entries()]
+      .filter(([, ps]) => ps.length)
+      .map(([label, ps]) => {
+        const m = median(ps.map(score));
+        const lift = med ? m / med : null;
+        const hits = med ? ps.filter((p) => score(p) >= med * OUTLIER).length : 0;
+        let verdict;
+        if (ps.length < 3) verdict = { label: 'Butuh data', cls: '' };
+        else if (lift >= 1.3) verdict = { label: 'Lebih unggul', cls: 'badge-good' };
+        else if (lift <= 0.7) verdict = { label: 'Lebih lemah', cls: 'badge-warn' };
+        else verdict = { label: 'Setara', cls: '' };
+        return { label, n: ps.length, median: m, lift, hits, hitRate: hits / ps.length, verdict };
+      });
+  }
+
+  const hoursText = (h) => (Math.abs(h) < 1 ? `${Math.round(Math.abs(h) * 60)} menit` : `${fmt1(Math.round(Math.abs(h) * 10) / 10)} jam`);
+  const hookOf = (caption) => ((caption || '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, ' ').slice(0, 100);
+
   // ---------- indikator "dibanding biasanya" (seperti Instagram Insights) ----------
   function quantile(sorted, q) {
     const pos = (sorted.length - 1) * q;
@@ -393,6 +459,23 @@
         );
       } else if (list.some((p) => p.reach != null)) {
         out.push(`Belum ada post yang reach-nya melebihi jumlah followers (${fmt(followers)}). Jangkauan masih sebatas audiens sendiri.`);
+      }
+    }
+
+    const withFollow = list.filter((p) => p.follows != null);
+    if (withFollow.length >= 3) {
+      const total = withFollow.reduce((t, p) => t + p.follows, 0);
+      const topF = [...withFollow].sort((a, b) => b.follows - a.follows)[0];
+      out.push(
+        `Dari ${withFollow.length} post yang punya data follow: total <strong>${nf.format(total)} follower baru</strong>. Terbanyak dari ${link(topF, 40)} (${nf.format(topF.follows)} dari ${fmt(topF.views)} views).`
+      );
+      const rated = withFollow.filter((p) => p.views >= 1000);
+      const medRate = median(rated.map(followRate));
+      if (rated.length >= 3 && medRate) {
+        const best = [...rated].sort((a, b) => followRate(b) - followRate(a))[0];
+        out.push(
+          `Konversi follower terbaik: ${link(best)} dengan <strong>${fmt1(followRate(best))} follow per 1.000 views</strong> (${times(followRate(best) / medRate)} median ${fmt1(medRate)}). Views besar belum tentu mengubah penonton jadi follower, jadi tiru post dengan konversi tinggi, bukan hanya reach tinggi.`
+        );
       }
     }
 
@@ -604,12 +687,18 @@
       store(RULES_VER_KEY, String(RULES_VERSION));
       const rulesFor = (kind) => parseTopics(ruleText[kind]);
       const groupsOf = (p, kind) => topicsOf(p, rulesFor(kind), GROUPS[kind].fallback);
+      let matchText = '';
+      try {
+        matchText = localStorage.getItem(MATCH_KEY) || '';
+      } catch (_) {
+        /* mode privat: jadwal laga tidak tersimpan */
+      }
       let signal = load(SIGNAL_KEY, SIGNAL_DEFAULT);
       if (!(Number.isFinite(signal) && signal > 0 && signal <= 0.5)) signal = SIGNAL_DEFAULT;
       let live = load(LIVE_KEY, null); // { key, lastAt, account }
       if (live && !posts.length) live.lastAt = null; // ambil ulang segera kalau riwayat kosong
       let liveBusy = false;
-      const state = { range: 'all', sort: 'date', dir: -1, log: false, group: 'topic', filter: null, rulesOpen: false, featTopic: 'all' }; // filter: { kind, name }
+      const state = { range: 'all', sort: 'date', dir: -1, log: false, group: 'topic', filter: null, rulesOpen: false, featTopic: 'all', matchOpen: false }; // filter: { kind, name }
       const charts = [];
 
       el.innerHTML = `
@@ -739,15 +828,46 @@
       });
 
       $('export').addEventListener('click', () => {
-        const cols = ['date', 'caption', 'url', 'type', ...METRICS, 'share_rate', 'save_rate', 'rewatch', 'topics', 'tools'];
-        const row = (p) => ({
-          ...p,
-          share_rate: RATES.share.fn(p),
-          save_rate: RATES.save.fn(p),
-          rewatch: RATES.rewatch.fn(p),
-          topics: groupsOf(p, 'topic').join('; '),
-          tools: groupsOf(p, 'tool').join('; '),
-        });
+        const cols = [
+          'date', 'caption', 'url', 'type', ...METRICS, 'share_rate', 'save_rate', 'rewatch', 'topics', 'tools',
+          // kolom tambahan (di akhir supaya urutan kolom lama tidak berubah)
+          'date_wib', 'hour_wib', 'weekday', 'hook', 'follows', 'profile_visits', 'avg_watch_sec', 'follow_per_1000_views',
+          'lift_vs_median', 'hit', 'share_rate_pct', 'save_rate_pct', 'match', 'hours_after_match', 'caption_features',
+        ];
+        const allMed = median(posts.map(score));
+        const matches = parseMatches(matchText);
+        const toolOf = (p) => groupsOf(p, 'tool').some((t) => t !== GROUPS.tool.fallback);
+        const pad2 = (n) => String(n).padStart(2, '0');
+        const pctNum = (v) => (v == null ? '' : +(v * 100).toFixed(3));
+        const row = (p) => {
+          const t = p.date ? Date.parse(p.date) : NaN;
+          const w = Number.isFinite(t) ? new Date(t + 7 * HOUR) : null; // WIB = UTC+7
+          const mc = matchContext(p, matches);
+          const lift = allMed ? score(p) / allMed : null;
+          const fr = followRate(p);
+          return {
+            ...p,
+            share_rate: RATES.share.fn(p),
+            save_rate: RATES.save.fn(p),
+            rewatch: RATES.rewatch.fn(p),
+            topics: groupsOf(p, 'topic').join('; '),
+            tools: groupsOf(p, 'tool').join('; '),
+            date_wib: w ? `${w.getUTCFullYear()}-${pad2(w.getUTCMonth() + 1)}-${pad2(w.getUTCDate())} ${pad2(w.getUTCHours())}:${pad2(w.getUTCMinutes())}` : '',
+            hour_wib: w ? w.getUTCHours() : '',
+            weekday: w ? DAYS[w.getUTCDay()] : '',
+            hook: hookOf(p.caption),
+            profile_visits: p.visits ?? '',
+            avg_watch_sec: p.watch ?? '',
+            follow_per_1000_views: fr == null ? '' : +fr.toFixed(3),
+            lift_vs_median: lift == null ? '' : +lift.toFixed(2),
+            hit: lift == null ? '' : lift >= OUTLIER ? 1 : 0,
+            share_rate_pct: pctNum(RATES.share.fn(p)),
+            save_rate_pct: pctNum(RATES.save.fn(p)),
+            match: mc ? mc.match.label : '',
+            hours_after_match: mc ? +mc.hours.toFixed(1) : '',
+            caption_features: FEATURES.filter((f) => f.test(p, toolOf)).map((f) => f.key).join('; '),
+          };
+        };
         const esc = (v) => (/[",\n]/.test(String(v ?? '')) ? `"${String(v).replace(/"/g, '""')}"` : v ?? '');
         const csv = [cols.join(','), ...posts.map(row).map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n');
         HTUtil.downloadBlob(new Blob(['﻿' + csv], { type: 'text/csv' }), `performa-post-${HTUtil.today()}.csv`);
@@ -802,6 +922,14 @@
         };
         const reachF = p.reach != null && followers ? p.reach / followers : null;
         const reachFInd = indicator(reachF, typicalBand(peers.map((q) => (q.reach != null && followers ? q.reach / followers : null))), times);
+        const dimCard = (label, value, note, title = '') => card(label, value, { cls: '', html: `<span class="dim">${note || '&nbsp;'}</span>` }, title);
+        const convCards = [
+          p.follows != null ? dimCard('Follower baru', fmt(p.follows), p.views ? `${fmt1(followRate(p))} per 1.000 views` : '', 'Akun yang mulai mengikuti dari post ini') : '',
+          p.visits != null ? dimCard('Kunjungan profil', fmt(p.visits), p.reach ? `${pct(p.visits / p.reach)} dari reach` : '') : '',
+          p.follows != null && p.visits ? dimCard('Kunjungan → follow', pct(p.follows / p.visits), 'dari kunjungan profil') : '',
+          p.watch != null ? dimCard('Rata-rata ditonton', `${fmt1(p.watch)} dtk`, 'per tayangan') : '',
+        ].join('');
+        const mctx = matchContext(p, parseMatches(matchText));
         const metricCards = ['Views:views', 'Reach:reach', 'Likes:likes', 'Komentar:comments', 'Shares:shares', 'Saves:saves'].map((s) => metric(...s.split(':'))).join('');
         const rateCards = ['er', 'share', 'save', 'rewatch'].map(rate).join('');
         const head = levels.views || levels.reach;
@@ -828,6 +956,7 @@
                   .join('')}${groupsOf(p, 'tool')
                   .map((t) => `<span class="badge badge-tool">${icon('sliders', 13)} ${escapeHtml(t)}</span>`)
                   .join('')}</div>
+                ${mctx ? `<p class="dim">${mctx.hours < 0 ? `Diunggah ${hoursText(mctx.hours)} sebelum peluit akhir` : `${hoursText(mctx.hours)} setelah peluit akhir`}${mctx.match.label ? ` · ${escapeHtml(mctx.match.label)}` : ''}</p>` : ''}
                 ${p.url ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(p.url)}" target="_blank" rel="noopener">${icon('external', 16)} Buka di Instagram</a>` : ''}
               </div>
             </div>
@@ -853,6 +982,7 @@
               ${card('Reach vs followers', times(reachF), reachFInd.cls ? reachFInd : { cls: '', html: `<span class="dim">${reachF == null ? '&nbsp;' : reachF > 1 ? 'menembus non-follower' : 'sebatas followers'}</span>` }, 'reach ÷ followers; di atas 1× berarti menjangkau non-follower')}
               ${card('vs median views', times(med ? score(p) / med : null), { cls: '', html: `<span class="dim">median ${fmt(med)}</span>` })}
             </div>
+            ${convCards ? `<h3>Konversi</h3><div class="stats pd-stats">${convCards}</div>` : ''}
             <h3>Kecepatan awal</h3>
             ${
               snaps?.length >= 2
@@ -931,6 +1061,7 @@
         const accountHitRate = list.length ? accountHits / list.length : null;
         const G = GROUPS[state.group];
         const groupRows = topicStats(list, rulesFor(state.group), med, G.fallback, G.fallbackVerdict);
+        const showFollow = groupRows.some((t) => t.follow != null);
         const tableList = state.filter ? list.filter((p) => groupsOf(p, state.filter.kind).includes(state.filter.name)) : list;
         const isActive = (name) => state.filter?.kind === state.group && state.filter.name === name;
         const shareMed = median(list.map(RATES.share.fn));
@@ -956,6 +1087,9 @@
         if (state.featTopic !== 'all' && !featTopics.includes(state.featTopic)) state.featTopic = 'all';
         const featList = state.featTopic === 'all' ? featBase : featBase.filter((p) => groupsOf(p, 'topic').includes(state.featTopic));
         const featRows = captionFeatures(featList, hasTool);
+        const matches = parseMatches(matchText);
+        const matchRows = matchBuckets(featBase, matches, med);
+        const matchEditOpen = state.matchOpen || !matches.length;
 
         dash.innerHTML = `
           <div class="stack">
@@ -1017,7 +1151,7 @@
                   </div>
                 </div>
                 <div class="pulse-table-wrap"><table class="pulse-table pulse-topics">
-                  <thead><tr><th>${G.label}</th><th class="num">Post</th><th class="num">Median views</th><th class="num">vs median</th><th class="num" title="Persen post di kelompok ini yang views-nya ≥ ${OUTLIER}× median keseluruhan">Hit rate</th><th class="num">Share rate</th><th class="num">Save rate</th><th>Saran</th></tr></thead>
+                  <thead><tr><th>${G.label}</th><th class="num">Post</th><th class="num">Median views</th><th class="num">vs median</th><th class="num" title="Persen post di kelompok ini yang views-nya ≥ ${OUTLIER}× median keseluruhan">Hit rate</th><th class="num">Share rate</th><th class="num">Save rate</th>${showFollow ? '<th class="num" title="Median follower baru per 1.000 views">Follow/1rb</th>' : ''}<th>Saran</th></tr></thead>
                   <tbody>${groupRows
                     .map(
                       (t) => `<tr class="${isActive(t.name) ? 'is-active' : ''}">
@@ -1028,6 +1162,7 @@
                         <td class="num" title="${t.hits} dari ${t.n} post menembus ${OUTLIER}× median">${t.hits}/${t.n} · ${pct(t.hitRate)}</td>
                         <td class="num">${pct(t.share)}</td>
                         <td class="num">${pct(t.save)}</td>
+                        ${showFollow ? `<td class="num">${fmt1(t.follow)}</td>` : ''}
                         <td><span class="badge ${t.verdict.cls}">${t.verdict.label}</span></td>
                       </tr>`
                     )
@@ -1062,6 +1197,40 @@
                     .join('')}</tbody>
                 </table></div>
                 <p class="help pulse-note">Membandingkan median post dengan dan tanpa tiap fitur${sameType ? `, hanya untuk ${escapeHtml(domType)} (${featBase.length} post) supaya tidak tercampur format lain` : ''}. Hasil baru dianggap cukup kalau tiap sisi minimal ${MIN_GROUP} post. Pilih satu topik di kanan atas untuk menyingkirkan pengaruh topik (misalnya Liverpool umumnya lebih ramai dari topik lain). Ini korelasi, bukan bukti sebab-akibat; uji dulu dengan beberapa post sebelum dijadikan aturan.</p>`,
+            })}
+            ${HTUtil.block({
+              icon: 'gauge',
+              title: 'Waktu terhadap laga',
+              actions: `<button class="btn btn-ghost btn-sm" data-ref="match-toggle" aria-expanded="${matchEditOpen}">${icon('sliders', 16)} Atur jadwal laga</button>`,
+              body: `
+                <div class="pulse-rules" data-ref="match-editor"${matchEditOpen ? '' : ' hidden'}>
+                  <label class="help" for="pulse-match-text">Satu laga per baris: <code>YYYY-MM-DD HH:MM | Nama laga</code>, jam peluit akhir dalam WIB. Pulse mencocokkan tiap post ke laga yang berakhir sebelumnya (maks. ${MATCH_WINDOW_H} jam) atau yang segera berakhir (≤ 3 jam). Jadwal hanya tersimpan di browser ini.</label>
+                  <textarea id="pulse-match-text" data-ref="match-text" rows="7" spellcheck="false" placeholder="2026-12-03 02:00 | Liverpool vs Sunderland">${escapeHtml(matchText)}</textarea>
+                  <div class="action-group">
+                    <button class="btn btn-primary btn-sm" data-ref="match-save">Simpan</button>
+                    <button class="btn btn-ghost btn-sm" data-ref="match-clear">Kosongkan</button>
+                  </div>
+                </div>
+                ${
+                  matches.length
+                    ? `<div class="pulse-table-wrap"><table class="pulse-table pulse-matchtime">
+                        <thead><tr><th>Waktu upload</th><th class="num">Post</th><th class="num">Median ${hasViews ? 'views' : 'likes'}</th><th class="num">vs median</th><th class="num">Hit rate</th><th>Hasil</th></tr></thead>
+                        <tbody>${matchRows
+                          .map(
+                            (r) => `<tr>
+                              <td>${escapeHtml(r.label)}</td>
+                              <td class="num">${r.n}</td>
+                              <td class="num">${fmt(r.median)}</td>
+                              <td class="num">${times(r.lift)}</td>
+                              <td class="num">${r.hits}/${r.n} · ${pct(r.hitRate)}</td>
+                              <td><span class="badge ${r.verdict.cls}">${r.verdict.label}</span></td>
+                            </tr>`
+                          )
+                          .join('')}</tbody>
+                      </table></div>
+                      <p class="help pulse-note">Membandingkan kapan upload relatif terhadap peluit akhir${sameType ? `, hanya ${escapeHtml(domType)}` : ''}. Butuh minimal 3 post per kelompok. Hasil ini korelasi: laga besar dan upload cepat sering datang bersamaan.</p>`
+                    : '<p class="help pulse-note">Isi jadwal laga (jam peluit akhir, WIB) untuk melihat apakah upload 1–3 jam setelah laga lebih unggul dari upload yang terlambat.</p>'
+                }`,
             })}
             ${
               followerChart
@@ -1162,6 +1331,20 @@
             signal = v;
             store(SIGNAL_KEY, v);
           }
+          render();
+        });
+        $('match-toggle').addEventListener('click', () => {
+          state.matchOpen = !state.matchOpen;
+          render();
+        });
+        $('match-save').addEventListener('click', () => {
+          matchText = $('match-text').value.trim();
+          store(MATCH_KEY, matchText || null);
+          render();
+        });
+        $('match-clear').addEventListener('click', () => {
+          matchText = '';
+          store(MATCH_KEY, null);
           render();
         });
         $('feat-topic').addEventListener('change', (e) => {

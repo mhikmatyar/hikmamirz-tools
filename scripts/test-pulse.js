@@ -10,7 +10,7 @@ let src = fs.readFileSync(file, 'utf8');
 const end = src.lastIndexOf('})();');
 src =
   src.slice(0, end) +
-  ';globalThis.__pulse={parseTopics,topicsOf,migrateRules,DEFAULT_TOPICS,DEFAULT_TOOLS,LEGACY_DEFAULTS,earlySignal,captionFeatures,recordHistory,postKey,MIN_GROUP,topicStats};' +
+  ';globalThis.__pulse={parseTopics,topicsOf,migrateRules,DEFAULT_TOPICS,DEFAULT_TOOLS,LEGACY_DEFAULTS,earlySignal,captionFeatures,recordHistory,postKey,MIN_GROUP,topicStats,parseMatches,matchContext,matchBuckets,followRate,hookOf};' +
   src.slice(end);
 const ctx = { HTUtil: { icon() {}, escapeHtml: (x) => x }, HT: { register() {} }, localStorage: {}, Intl, console };
 ctx.globalThis = ctx;
@@ -137,5 +137,46 @@ assert.strictEqual(g('Beta').hitRate, 0.5);
 assert.strictEqual(g('Lainnya').hits, 0, 'kelompok sisa tanpa post menonjol');
 assert.strictEqual(g('Lainnya').hitRate, 0);
 assert.strictEqual(P.topicStats(hitList, rules, null, 'Lainnya', '–')[0].hits, 0, 'tanpa median tidak ada hit');
+
+// ---------- jadwal laga ----------
+const M = P.parseMatches('2026-12-03 02:00 | Liverpool vs Sunderland\nsampah\n2026-12-06 23:30 | Final\n 2026-12-01 20:00');
+assert.strictEqual(M.length, 3, 'baris tidak valid diabaikan');
+assert.strictEqual(M[0].end, Date.UTC(2026, 11, 1, 13, 0), 'WIB dikurangi 7 jam menjadi UTC');
+assert.strictEqual(M[0].label, '', 'label opsional');
+assert.strictEqual(M[1].label, 'Liverpool vs Sunderland');
+assert.strictEqual(M[2].end, Date.UTC(2026, 11, 6, 16, 30));
+const at = (utc) => ({ date: new Date(utc).toISOString() });
+const LEND = Date.UTC(2026, 11, 2, 19, 0); // peluit akhir laga 03 Des 02:00 WIB
+assert.strictEqual(P.matchContext(at(LEND + 2 * 3600e3), M).hours, 2);
+assert.strictEqual(P.matchContext(at(LEND + 2 * 3600e3), M).match.label, 'Liverpool vs Sunderland');
+assert.strictEqual(P.matchContext(at(LEND - 2 * 3600e3), M).hours, -2, 'upload ≤3 jam sebelum peluit akhir');
+assert.strictEqual(P.matchContext(at(M[0].end - 5 * 3600e3), M), null, 'terlalu jauh sebelum laga');
+assert.strictEqual(P.matchContext(at(LEND - 5 * 3600e3), M).match.end, M[0].end, 'dikaitkan ke laga sebelumnya (25 jam)');
+assert.strictEqual(P.matchContext(at(LEND + 73 * 3600e3), M), null, 'lewat 72 jam tidak terkait');
+assert.strictEqual(P.matchContext({}, M), null);
+assert.strictEqual(P.matchContext(at(LEND), []), null);
+assert.strictEqual(P.hookOf('\n  Baris pertama   rapi \nkedua'), 'Baris pertama rapi');
+assert.strictEqual(P.hookOf('x'.repeat(150)).length, 100);
+
+const mkp = (offH, views) => ({ ...at(LEND + offH * 3600e3), views, likes: views / 10 });
+const posts = [mkp(1, 1000), mkp(1.5, 900), mkp(2, 1100), mkp(8, 300), mkp(9, 280), mkp(10, 320), mkp(200, 400), mkp(210, 380), mkp(220, 420)];
+const bk = P.matchBuckets(posts, M, 500);
+const byLabel = (re) => bk.find((b) => re.test(b.label));
+assert.strictEqual(byLabel(/0–3 jam/).n, 3);
+assert.strictEqual(byLabel(/0–3 jam/).median, 1000);
+assert.strictEqual(byLabel(/0–3 jam/).verdict.label, 'Lebih unggul');
+assert.strictEqual(byLabel(/6–12 jam/).verdict.label, 'Lebih lemah');
+assert.strictEqual(byLabel(/Tidak terkait/).n, 3);
+assert.strictEqual(P.matchBuckets(posts, [], 500).length, 0, 'tanpa jadwal tidak ada bucket');
+assert.strictEqual(P.matchBuckets([mkp(1, 900)], M, 500)[0].verdict.label, 'Butuh data');
+
+// ---------- konversi follower ----------
+assert.strictEqual(P.followRate({ views: 2000, follows: 10 }), 5);
+assert.strictEqual(P.followRate({ views: 2000 }), null, 'tanpa data follows tidak dihitung');
+assert.strictEqual(P.followRate({ views: 0, follows: 3 }), null);
+const fl = [1, 2, 3, 4, 5].map((i) => ({ caption: 'alpha ' + i, views: 1000, likes: 50, follows: i * 2 }));
+const fst = P.topicStats(fl, P.parseTopics('Alpha: alpha'), 1000, 'Lainnya', '–');
+assert.strictEqual(fst.find((r) => r.name === 'Alpha').follow, 6, 'median follow per 1.000 views');
+assert.strictEqual(P.topicStats(hitList, rules, overallMed, 'Lainnya', '–')[0].follow, null, 'tanpa data follows = null');
 
 console.log('pulse OK');
