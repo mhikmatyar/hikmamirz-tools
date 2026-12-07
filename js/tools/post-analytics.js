@@ -374,6 +374,108 @@
   const hoursText = (h) => (Math.abs(h) < 1 ? `${Math.round(Math.abs(h) * 60)} menit` : `${fmt1(Math.round(Math.abs(h) * 10) / 10)} jam`);
   const hookOf = (caption) => ((caption || '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, ' ').slice(0, 100);
 
+  // ---------- ringkasan untuk AI (teks biasa, bisa ditempel ke AI mana pun) ----------
+  const SLOTS = [
+    ['00–06 WIB', (h) => h < 6],
+    ['06–12 WIB', (h) => h >= 6 && h < 12],
+    ['12–18 WIB', (h) => h >= 12 && h < 18],
+    ['18–24 WIB', (h) => h >= 18],
+  ];
+
+  function timeSlots(list, med) {
+    const slots = new Map(SLOTS.map(([l]) => [l, []]));
+    const days = new Map();
+    for (const p of list) {
+      const t = p.date ? Date.parse(p.date) : NaN;
+      if (!Number.isFinite(t)) continue;
+      const w = new Date(t + 7 * HOUR); // WIB = UTC+7
+      slots.get(SLOTS.find(([, f]) => f(w.getUTCHours()))[0]).push(score(p));
+      const d = DAYS[w.getUTCDay()];
+      if (!days.has(d)) days.set(d, []);
+      days.get(d).push(score(p));
+    }
+    const row = (label, v) => ({ label, n: v.length, median: median(v), lift: med ? median(v) / med : null });
+    return {
+      slots: [...slots.entries()].filter(([, v]) => v.length).map(([l, v]) => row(l, v)),
+      days: DAYS.filter((d) => days.has(d)).map((d) => row(d, days.get(d))),
+    };
+  }
+
+  // Semua angka ditulis polos (titik desimal, tanpa singkatan) supaya tidak ambigu bagi AI mana pun.
+  function buildSummary(c) {
+    const n0 = (n) => (n == null || !Number.isFinite(n) ? '-' : String(Math.round(n)));
+    const n1 = (n) => (n == null || !Number.isFinite(n) ? '-' : String(Math.round(n * 10) / 10));
+    const pc = (n) => (n == null || !Number.isFinite(n) ? '-' : (Math.round(n * 1000) / 10).toFixed(1) + '%');
+    const x = (n) => (n == null || !Number.isFinite(n) ? '-' : n.toFixed(2) + 'x');
+    const metric = c.hasViews ? 'views' : 'likes';
+    const line = (...cols) => '| ' + cols.join(' | ') + ' |';
+    const rule = (k) => '|' + ' --- |'.repeat(k);
+    const cap = (p) => hookOf(p.caption).replace(/\|/g, '/') || '(tanpa caption)';
+    const out = [];
+
+    out.push('# Ringkasan performa Instagram @hikmamirz (dari dashboard Pulse)');
+    out.push('');
+    out.push(`Periode: ${c.rangeLabel}. Jumlah post: ${c.list.length}. Ukuran utama: ${metric}. Median ${metric}: ${n0(c.med)}.`);
+    out.push(`Post "hit" = ${metric} minimal ${OUTLIER}x median. Kelompok dengan kurang dari ${MIN_GROUP} post (atau 3 untuk waktu laga) bukan bukti, hanya petunjuk.`);
+    out.push(`Followers: ${n0(c.followers)}${c.f7 != null ? `, perubahan 7 hari: ${c.f7 > 0 ? '+' : ''}${n0(c.f7)}` : ''}. Hit rate akun: ${pc(c.hitRate)}. Median share rate: ${pc(c.shareMed)}.`);
+    out.push('Niche akun: konten sepak bola anime hasil AI (fan-made). Semua data adalah statistik post publik; tidak ada data klien.');
+
+    const groupTable = (title, rows, hasFollow) => {
+      const r = rows.filter((t) => t.n);
+      if (!r.length) return;
+      out.push('', `## ${title}`);
+      out.push(line('Kelompok', 'Post', `Median ${metric}`, 'vs median', 'Hit rate', 'Share rate', 'Save rate', ...(hasFollow ? ['Follow/1000 views'] : []), 'Label dashboard'));
+      out.push(rule(8 + (hasFollow ? 1 : 0)));
+      for (const t of r) {
+        out.push(line(t.name, t.n, n0(t.median), x(t.lift), `${t.hits}/${t.n}`, pc(t.share), pc(t.save), ...(hasFollow ? [n1(t.follow)] : []), t.verdict.label));
+      }
+    };
+    groupTable('Topik', c.topicRows, c.topicRows.some((t) => t.follow != null));
+    groupTable('Tool / sponsor', c.toolRows, c.toolRows.some((t) => t.follow != null));
+
+    if (c.featRows.length) {
+      out.push('', `## Fitur caption${c.sameType ? ` (hanya jenis ${c.domType})` : ''}`);
+      out.push(line('Fitur', 'Post dengan', 'Post tanpa', `Median dengan`, 'Median tanpa', 'Rasio', 'Label dashboard'));
+      out.push(rule(7));
+      for (const f of c.featRows) out.push(line(f.label, f.nWith, f.nWithout, n0(f.medWith), n0(f.medWithout), x(f.lift), f.verdict.label));
+    }
+
+    if (c.time.slots.length) {
+      out.push('', '## Waktu upload (WIB)');
+      out.push(line('Slot / hari', 'Post', `Median ${metric}`, 'vs median'));
+      out.push(rule(4));
+      for (const r of [...c.time.slots, ...c.time.days]) out.push(line(r.label, r.n, n0(r.median), x(r.lift)));
+    }
+
+    if (c.matchRows.length) {
+      out.push('', '## Waktu upload terhadap laga (peluit akhir, WIB)');
+      out.push(line('Kelompok', 'Post', `Median ${metric}`, 'vs median', 'Hit rate', 'Label dashboard'));
+      out.push(rule(6));
+      for (const r of c.matchRows) out.push(line(r.label, r.n, n0(r.median), x(r.lift), `${r.hits}/${r.n}`, r.verdict.label));
+    }
+
+    const postRows = (title, ps) => {
+      if (!ps.length) return;
+      out.push('', `## ${title}`);
+      out.push(line('Tanggal (WIB)', 'Jenis', 'Hook (baris pertama caption)', metric, 'Share rate', 'Save rate', 'Follow/1000 views', 'Topik', 'Tool'));
+      out.push(rule(9));
+      for (const p of ps) {
+        const t = Date.parse(p.date);
+        const d = Number.isFinite(t) ? new Date(t + 7 * HOUR).toISOString().slice(0, 16).replace('T', ' ') : '-';
+        out.push(line(d, p.type || '-', cap(p), n0(score(p)), pc(RATES.share.fn(p)), pc(RATES.save.fn(p)), n1(followRate(p)), c.topicOf(p), c.toolOf(p)));
+      }
+    };
+    const byScore = [...c.list].sort((a, b) => score(b) - score(a));
+    postRows('10 post terbaik', byScore.slice(0, 10));
+    postRows('10 post terlemah', byScore.slice(-10).reverse().filter((p) => !byScore.slice(0, 10).includes(p)));
+
+    out.push('', '## Yang saya minta dari kamu');
+    out.push(c.question || 'Cari pola dari data di atas: (1) formula hook dan struktur cerita yang paling sering muncul di post terbaik tapi jarang di post terlemah, (2) topik dan tool yang layak dilanjutkan atau dikurangi, (3) jam dan hari upload terbaik, (4) tiga ide video berikutnya beserta alasannya.');
+    out.push('');
+    out.push('Aturan menjawab: bedakan temuan yang kuat (sampel besar) dari dugaan (sampel kecil), sebut jumlah post yang mendasarinya, jangan mengarang angka yang tidak ada di data, dan ingat ini korelasi, bukan sebab-akibat. Jawab dalam Bahasa Indonesia.');
+    return out.join('\n');
+  }
+
   // ---------- indikator "dibanding biasanya" (seperti Instagram Insights) ----------
   function quantile(sorted, q) {
     const pos = (sorted.length - 1) * q;
@@ -706,7 +808,8 @@
           ${HTUtil.block({
             icon: 'chart',
             title: 'Instagram',
-            actions: `<button class="btn btn-ghost btn-sm" data-ref="export" hidden>${icon('download', 16)} Unduh CSV</button>
+            actions: `<button class="btn btn-ghost btn-sm" data-ref="copy-ai" hidden>${icon('copy', 16)} Salin ringkasan untuk AI</button>
+                      <button class="btn btn-ghost btn-sm" data-ref="export" hidden>${icon('download', 16)} Unduh CSV</button>
                       <button class="btn btn-ghost btn-sm" data-ref="clear" hidden>${icon('trash', 16)} Hapus data</button>`,
             body: `<div data-ref="live"></div>
             <div data-ref="msg"></div>`,
@@ -825,6 +928,65 @@
         save();
         message('');
         render();
+      });
+
+      $('copy-ai').addEventListener('click', async () => {
+        const list = visible();
+        if (!list.length) return message('Tidak ada post pada periode ini.', true);
+        const med = median(list.map(score));
+        const toolRules = rulesFor('tool');
+        const topicRules = rulesFor('topic');
+        const hasTool = (p) => topicsOf(p, toolRules, GROUPS.tool.fallback)[0] !== GROUPS.tool.fallback;
+        const counts = new Map();
+        for (const p of list) counts.set(p.type || '', (counts.get(p.type || '') || 0) + 1);
+        const [domType, domN] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] || ['', 0];
+        const sameType = !!domType && domN / list.length >= 0.7 && domN < list.length;
+        const base = sameType ? list.filter((p) => (p.type || '') === domType) : list;
+        const followers = live?.account?.followers ?? hist.followers[hist.followers.length - 1]?.[1];
+        const since = Date.now() - 7 * 864e5;
+        const first = hist.followers.find((f) => Date.parse(f[0]) >= since);
+        const text = buildSummary({
+          list,
+          med,
+          hasViews: list.some((p) => p.views != null),
+          rangeLabel: state.range === 'all' ? 'semua waktu' : `${state.range} hari terakhir`,
+          followers,
+          f7: first && followers != null ? followers - first[1] : null,
+          hitRate: med ? list.filter((p) => score(p) >= med * OUTLIER).length / list.length : null,
+          shareMed: median(list.map(RATES.share.fn)),
+          topicRows: topicStats(list, topicRules, med, GROUPS.topic.fallback, GROUPS.topic.fallbackVerdict),
+          toolRows: topicStats(list, toolRules, med, GROUPS.tool.fallback, GROUPS.tool.fallbackVerdict),
+          featRows: captionFeatures(base, hasTool),
+          domType,
+          sameType,
+          time: timeSlots(list, med),
+          matchRows: matchBuckets(base, parseMatches(matchText), med),
+          topicOf: (p) => topicsOf(p, topicRules, GROUPS.topic.fallback).join(', '),
+          toolOf: (p) => topicsOf(p, toolRules, GROUPS.tool.fallback).join(', '),
+        });
+        let ok = false;
+        try {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        } catch (_) {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.cssText = 'position:fixed;opacity:0';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            ok = document.execCommand('copy');
+          } catch (_e) {
+            ok = false;
+          }
+          ta.remove();
+        }
+        message(
+          ok
+            ? `Ringkasan ${nf.format(text.length)} karakter (${list.length} post) sudah disalin. Tempel ke AI pilihanmu bersama pertanyaanmu.`
+            : 'Gagal menyalin otomatis. Izinkan akses clipboard di browser lalu coba lagi.',
+          !ok
+        );
       });
 
       $('export').addEventListener('click', () => {
@@ -1038,7 +1200,7 @@
       }
 
       function render() {
-        $('clear').hidden = $('export').hidden = !posts.length;
+        $('clear').hidden = $('export').hidden = $('copy-ai').hidden = !posts.length;
         charts.length = 0;
         if (!posts.length) {
           dash.innerHTML = '';

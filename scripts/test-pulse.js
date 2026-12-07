@@ -10,7 +10,7 @@ let src = fs.readFileSync(file, 'utf8');
 const end = src.lastIndexOf('})();');
 src =
   src.slice(0, end) +
-  ';globalThis.__pulse={parseTopics,topicsOf,migrateRules,DEFAULT_TOPICS,DEFAULT_TOOLS,LEGACY_DEFAULTS,earlySignal,captionFeatures,recordHistory,postKey,MIN_GROUP,topicStats,parseMatches,matchContext,matchBuckets,followRate,hookOf};' +
+  ';globalThis.__pulse={parseTopics,topicsOf,migrateRules,DEFAULT_TOPICS,DEFAULT_TOOLS,LEGACY_DEFAULTS,earlySignal,captionFeatures,recordHistory,postKey,MIN_GROUP,topicStats,parseMatches,matchContext,matchBuckets,followRate,hookOf,buildSummary,timeSlots};' +
   src.slice(end);
 const ctx = { HTUtil: { icon() {}, escapeHtml: (x) => x }, HT: { register() {} }, localStorage: {}, Intl, console };
 ctx.globalThis = ctx;
@@ -178,5 +178,39 @@ const fl = [1, 2, 3, 4, 5].map((i) => ({ caption: 'alpha ' + i, views: 1000, lik
 const fst = P.topicStats(fl, P.parseTopics('Alpha: alpha'), 1000, 'Lainnya', '–');
 assert.strictEqual(fst.find((r) => r.name === 'Alpha').follow, 6, 'median follow per 1.000 views');
 assert.strictEqual(P.topicStats(hitList, rules, overallMed, 'Lainnya', '–')[0].follow, null, 'tanpa data follows = null');
+
+// ---------- ringkasan untuk AI ----------
+const sp = [
+  { date: '2026-12-01T13:00:00Z', type: 'Reel', caption: 'Pipa | satu\nbaris dua', views: 1000, likes: 50, shares: 20, saves: 10 }, // 20:00 WIB Selasa
+  { date: '2026-12-02T01:00:00Z', type: 'Reel', caption: 'Alpha kedua', views: 300, likes: 10, shares: 1, saves: 1 }, // 08:00 WIB Rabu
+  { date: '2026-12-03T20:00:00Z', type: 'Reel', caption: 'Alpha ketiga', views: 500, likes: 20, shares: 5, saves: 2 }, // 03:00 WIB Jumat
+];
+const ts = P.timeSlots(sp, 500);
+const slotN = (l) => ts.slots.find((r) => r.label === l)?.n;
+assert.strictEqual(slotN('18–24 WIB'), 1, '13:00Z = 20:00 WIB');
+assert.strictEqual(slotN('06–12 WIB'), 1, '01:00Z = 08:00 WIB');
+assert.strictEqual(slotN('00–06 WIB'), 1, '20:00Z = 03:00 WIB hari berikutnya');
+assert.strictEqual(slotN('12–18 WIB'), undefined, 'slot kosong tidak ditampilkan');
+assert.deepStrictEqual([...ts.days.map((r) => r.label)], ['Selasa', 'Rabu', 'Jumat']);
+
+const sumRules = P.parseTopics('Alpha: alpha');
+const sumCtx = {
+  list: sp, med: 500, hasViews: true, rangeLabel: 'semua waktu', followers: 900, f7: 12, hitRate: 1 / 3, shareMed: 0.01,
+  topicRows: P.topicStats(sp, sumRules, 500, 'Lainnya', '–'), toolRows: [], featRows: [], domType: 'Reel', sameType: false,
+  time: ts, matchRows: [], topicOf: (p) => P.topicsOf(p, sumRules, 'Lainnya').join(', '), toolOf: () => 'Tidak ada sponsor',
+};
+const txt = P.buildSummary(sumCtx);
+assert.ok(txt.includes('Jumlah post: 3'));
+assert.ok(txt.includes('Median views: 500'));
+assert.ok(txt.includes('perubahan 7 hari: +12'));
+assert.ok(txt.includes('## Topik') && txt.includes('| Alpha | 2 |'), 'tabel topik');
+assert.ok(txt.includes('## Waktu upload (WIB)'));
+assert.ok(txt.includes('Pipa / satu baris dua') === false, 'hook hanya baris pertama');
+assert.ok(txt.includes('Pipa / satu'), 'tanda | di caption diganti agar tabel tidak rusak');
+assert.ok(!txt.includes('## Fitur caption') && !txt.includes('## Tool / sponsor') && !txt.includes('terhadap laga'), 'bagian kosong dilewati');
+assert.ok(!/https?:\/\//.test(txt), 'tanpa URL');
+assert.ok(txt.includes('## Yang saya minta dari kamu') && txt.includes('jangan mengarang angka'));
+assert.ok(P.buildSummary({ ...sumCtx, question: 'Apa saja?' }).includes('Apa saja?'));
+assert.ok(!/NaN|undefined|Infinity/.test(txt), 'tidak ada nilai rusak');
 
 console.log('pulse OK');

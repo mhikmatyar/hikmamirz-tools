@@ -25,6 +25,7 @@ Kumpulan tools yang berjalan langsung di browser (browser-native toolkit). Tidak
   - **Konversi follower**: dari Instagram API Pulse mengambil follower baru, kunjungan profil, dan rata-rata waktu tonton per post (Reel). Hasilnya tampil di detail post, kolom **Follow/1rb** (follower baru per 1.000 views) di tabel kelompok, dan insight konversi terbaik. Kolom hanya muncul kalau Instagram memberi angkanya; data ini diambil hemat (di-cache) supaya batas panggilan API tidak habis;
   - **Waktu terhadap laga**: isi jadwal laga (jam peluit akhir, WIB) di "Atur jadwal laga", lalu Pulse membandingkan post yang diunggah 0–3 jam, 3–6 jam, 6–12 jam, hingga 3 hari setelah laga. Jadwal tersimpan di browser, tidak diisi otomatis. Butuh minimal 3 post per kelompok, dan hasilnya korelasi, bukan bukti sebab-akibat;
   - **Unduh CSV** menyertakan kolom tambahan di bagian akhir: jam dan hari WIB, hook, follower, kunjungan profil, durasi tonton, follow per 1.000 views, lift terhadap median, hit, share/save rate (%), laga terkait, jam setelah laga, dan fitur caption;
+  - **Salin ringkasan untuk AI**: menyalin ringkasan teks polos (KPI, topik, tool, fitur caption, jam dan hari upload, waktu laga, 10 post terbaik dan terlemah, plus pertanyaan siap pakai) untuk ditempel ke AI mana pun. Isinya hanya statistik post publik, tanpa URL, dan mengikuti periode yang sedang dipilih;
   - grafik pertumbuhan followers;
   - tabel semua post dengan ikon detail. Panel detail menampilkan semua angka, rasio dibanding median, topik, dan kurva views sejak diunggah.
 
