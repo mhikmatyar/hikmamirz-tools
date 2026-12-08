@@ -374,6 +374,159 @@
   const hoursText = (h) => (Math.abs(h) < 1 ? `${Math.round(Math.abs(h) * 60)} menit` : `${fmt1(Math.round(Math.abs(h) * 10) / 10)} jam`);
   const hookOf = (caption) => ((caption || '').split('\n').map((l) => l.trim()).find(Boolean) || '').replace(/\s+/g, ' ').slice(0, 100);
 
+  // ---------- radar tren (diimpor dari riset luar, lalu dicocokkan dengan data akun) ----------
+  const RADAR_KEY = 'kf-pulse-radar';
+  const RADAR_STALE_DAYS = 3;
+
+  // Terima JSON polos atau yang dibungkus ```json ... ```. Semua teks dipangkas; tidak ada yang dieksekusi.
+  function parseRadar(text) {
+    const raw = String(text || '');
+    const a = raw.indexOf('{');
+    const b = raw.lastIndexOf('}');
+    if (a < 0 || b <= a) return { ok: false, error: 'Tidak ada JSON. Tempel hasil radar tren apa adanya.' };
+    let j;
+    try {
+      j = JSON.parse(raw.slice(a, b + 1));
+    } catch (_) {
+      return { ok: false, error: 'JSON tidak valid. Pastikan seluruh hasil radar ikut tertempel.' };
+    }
+    const str = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+    const trends = (Array.isArray(j.trends) ? j.trends : [])
+      .map((t) => ({
+        title: str(t?.title, 120),
+        note: str(t?.note, 240),
+        keywords: (Array.isArray(t?.keywords) ? t.keywords : []).map((k) => str(k, 40)).filter(Boolean).slice(0, 10),
+        source: str(t?.source, 60),
+      }))
+      .filter((t) => t.title)
+      .slice(0, 12);
+    const ideas = (Array.isArray(j.ideas) ? j.ideas : [])
+      .map((i) => ({ title: str(i?.title, 120), hook: str(i?.hook, 200), why: str(i?.why, 240) }))
+      .filter((i) => i.title)
+      .slice(0, 8);
+    const matches = (Array.isArray(j.matches) ? j.matches : [])
+      .map((m) => ({ end: str(m?.end, 16), label: str(m?.label, 80) }))
+      .filter((m) => parseMatches(m.end).length === 1)
+      .slice(0, 20);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(str(j.date, 10)) ? str(j.date, 10) : '';
+    if (!trends.length && !ideas.length && !matches.length) return { ok: false, error: 'Radar kosong: tidak ada tren, ide, atau laga.' };
+    return { ok: true, data: { date, trends, ideas, matches } };
+  }
+
+  // Cocokkan sebuah tren dengan topik di akun: apakah topik itu sudah terbukti, belum dicoba, atau lemah.
+  function radarStatus(trend, rows, rules, fallback) {
+    const text = `${trend.title} ${trend.keywords.join(' ')}`;
+    const names = topicsOf({ caption: text }, rules, fallback).filter((t) => t !== fallback);
+    const hit = rows.filter((r) => names.includes(r.name)).sort((a, b) => (b.lift || 0) - (a.lift || 0))[0];
+    if (!hit) return { label: 'Belum pernah dicoba', cls: '', topic: null };
+    const base = { topic: hit.name, n: hit.n, lift: hit.lift };
+    if (hit.verdict.label === 'Lanjutkan') return { ...base, label: 'Cocok dan terbukti', cls: 'badge-good' };
+    if (hit.verdict.label === 'Kurangi') return { ...base, label: 'Lemah di akunmu', cls: 'badge-warn' };
+    return { ...base, label: 'Uji dulu', cls: '' };
+  }
+
+  // ---------- ringkasan untuk AI (teks biasa, bisa ditempel ke AI mana pun) ----------
+  const SLOTS = [
+    ['00–06 WIB', (h) => h < 6],
+    ['06–12 WIB', (h) => h >= 6 && h < 12],
+    ['12–18 WIB', (h) => h >= 12 && h < 18],
+    ['18–24 WIB', (h) => h >= 18],
+  ];
+
+  function timeSlots(list, med) {
+    const slots = new Map(SLOTS.map(([l]) => [l, []]));
+    const days = new Map();
+    for (const p of list) {
+      const t = p.date ? Date.parse(p.date) : NaN;
+      if (!Number.isFinite(t)) continue;
+      const w = new Date(t + 7 * HOUR); // WIB = UTC+7
+      slots.get(SLOTS.find(([, f]) => f(w.getUTCHours()))[0]).push(score(p));
+      const d = DAYS[w.getUTCDay()];
+      if (!days.has(d)) days.set(d, []);
+      days.get(d).push(score(p));
+    }
+    const row = (label, v) => ({ label, n: v.length, median: median(v), lift: med ? median(v) / med : null });
+    return {
+      slots: [...slots.entries()].filter(([, v]) => v.length).map(([l, v]) => row(l, v)),
+      days: DAYS.filter((d) => days.has(d)).map((d) => row(d, days.get(d))),
+    };
+  }
+
+  // Semua angka ditulis polos (titik desimal, tanpa singkatan) supaya tidak ambigu bagi AI mana pun.
+  function buildSummary(c) {
+    const n0 = (n) => (n == null || !Number.isFinite(n) ? '-' : String(Math.round(n)));
+    const n1 = (n) => (n == null || !Number.isFinite(n) ? '-' : String(Math.round(n * 10) / 10));
+    const pc = (n) => (n == null || !Number.isFinite(n) ? '-' : (Math.round(n * 1000) / 10).toFixed(1) + '%');
+    const x = (n) => (n == null || !Number.isFinite(n) ? '-' : n.toFixed(2) + 'x');
+    const metric = c.hasViews ? 'views' : 'likes';
+    const line = (...cols) => '| ' + cols.join(' | ') + ' |';
+    const rule = (k) => '|' + ' --- |'.repeat(k);
+    const cap = (p) => hookOf(p.caption).replace(/\|/g, '/') || '(tanpa caption)';
+    const out = [];
+
+    out.push('# Ringkasan performa Instagram @hikmamirz (dari dashboard Pulse)');
+    out.push('');
+    out.push(`Periode: ${c.rangeLabel}. Jumlah post: ${c.list.length}. Ukuran utama: ${metric}. Median ${metric}: ${n0(c.med)}.`);
+    out.push(`Post "hit" = ${metric} minimal ${OUTLIER}x median. Kelompok dengan kurang dari ${MIN_GROUP} post (atau 3 untuk waktu laga) bukan bukti, hanya petunjuk.`);
+    out.push(`Followers: ${n0(c.followers)}${c.f7 != null ? `, perubahan 7 hari: ${c.f7 > 0 ? '+' : ''}${n0(c.f7)}` : ''}. Hit rate akun: ${pc(c.hitRate)}. Median share rate: ${pc(c.shareMed)}.`);
+    out.push('Niche akun: konten sepak bola anime hasil AI (fan-made). Semua data adalah statistik post publik; tidak ada data klien.');
+
+    const groupTable = (title, rows, hasFollow) => {
+      const r = rows.filter((t) => t.n);
+      if (!r.length) return;
+      out.push('', `## ${title}`);
+      out.push(line('Kelompok', 'Post', `Median ${metric}`, 'vs median', 'Hit rate', 'Share rate', 'Save rate', ...(hasFollow ? ['Follow/1000 views'] : []), 'Label dashboard'));
+      out.push(rule(8 + (hasFollow ? 1 : 0)));
+      for (const t of r) {
+        out.push(line(t.name, t.n, n0(t.median), x(t.lift), `${t.hits}/${t.n}`, pc(t.share), pc(t.save), ...(hasFollow ? [n1(t.follow)] : []), t.verdict.label));
+      }
+    };
+    groupTable('Topik', c.topicRows, c.topicRows.some((t) => t.follow != null));
+    groupTable('Tool / sponsor', c.toolRows, c.toolRows.some((t) => t.follow != null));
+
+    if (c.featRows.length) {
+      out.push('', `## Fitur caption${c.sameType ? ` (hanya jenis ${c.domType})` : ''}`);
+      out.push(line('Fitur', 'Post dengan', 'Post tanpa', `Median dengan`, 'Median tanpa', 'Rasio', 'Label dashboard'));
+      out.push(rule(7));
+      for (const f of c.featRows) out.push(line(f.label, f.nWith, f.nWithout, n0(f.medWith), n0(f.medWithout), x(f.lift), f.verdict.label));
+    }
+
+    if (c.time.slots.length) {
+      out.push('', '## Waktu upload (WIB)');
+      out.push(line('Slot / hari', 'Post', `Median ${metric}`, 'vs median'));
+      out.push(rule(4));
+      for (const r of [...c.time.slots, ...c.time.days]) out.push(line(r.label, r.n, n0(r.median), x(r.lift)));
+    }
+
+    if (c.matchRows.length) {
+      out.push('', '## Waktu upload terhadap laga (peluit akhir, WIB)');
+      out.push(line('Kelompok', 'Post', `Median ${metric}`, 'vs median', 'Hit rate', 'Label dashboard'));
+      out.push(rule(6));
+      for (const r of c.matchRows) out.push(line(r.label, r.n, n0(r.median), x(r.lift), `${r.hits}/${r.n}`, r.verdict.label));
+    }
+
+    const postRows = (title, ps) => {
+      if (!ps.length) return;
+      out.push('', `## ${title}`);
+      out.push(line('Tanggal (WIB)', 'Jenis', 'Hook (baris pertama caption)', metric, 'Share rate', 'Save rate', 'Follow/1000 views', 'Topik', 'Tool'));
+      out.push(rule(9));
+      for (const p of ps) {
+        const t = Date.parse(p.date);
+        const d = Number.isFinite(t) ? new Date(t + 7 * HOUR).toISOString().slice(0, 16).replace('T', ' ') : '-';
+        out.push(line(d, p.type || '-', cap(p), n0(score(p)), pc(RATES.share.fn(p)), pc(RATES.save.fn(p)), n1(followRate(p)), c.topicOf(p), c.toolOf(p)));
+      }
+    };
+    const byScore = [...c.list].sort((a, b) => score(b) - score(a));
+    postRows('10 post terbaik', byScore.slice(0, 10));
+    postRows('10 post terlemah', byScore.slice(-10).reverse().filter((p) => !byScore.slice(0, 10).includes(p)));
+
+    out.push('', '## Yang saya minta dari kamu');
+    out.push(c.question || 'Cari pola dari data di atas: (1) formula hook dan struktur cerita yang paling sering muncul di post terbaik tapi jarang di post terlemah, (2) topik dan tool yang layak dilanjutkan atau dikurangi, (3) jam dan hari upload terbaik, (4) tiga ide video berikutnya beserta alasannya.');
+    out.push('');
+    out.push('Aturan menjawab: bedakan temuan yang kuat (sampel besar) dari dugaan (sampel kecil), sebut jumlah post yang mendasarinya, jangan mengarang angka yang tidak ada di data, dan ingat ini korelasi, bukan sebab-akibat. Jawab dalam Bahasa Indonesia.');
+    return out.join('\n');
+  }
+
   // ---------- indikator "dibanding biasanya" (seperti Instagram Insights) ----------
   function quantile(sorted, q) {
     const pos = (sorted.length - 1) * q;
@@ -693,12 +846,19 @@
       } catch (_) {
         /* mode privat: jadwal laga tidak tersimpan */
       }
+      let radar = null;
+      try {
+        const r = parseRadar(localStorage.getItem(RADAR_KEY) || '');
+        radar = r.ok ? r.data : null;
+      } catch (_) {
+        /* mode privat: radar tidak tersimpan */
+      }
       let signal = load(SIGNAL_KEY, SIGNAL_DEFAULT);
       if (!(Number.isFinite(signal) && signal > 0 && signal <= 0.5)) signal = SIGNAL_DEFAULT;
       let live = load(LIVE_KEY, null); // { key, lastAt, account }
       if (live && !posts.length) live.lastAt = null; // ambil ulang segera kalau riwayat kosong
       let liveBusy = false;
-      const state = { range: 'all', sort: 'date', dir: -1, log: false, group: 'topic', filter: null, rulesOpen: false, featTopic: 'all', matchOpen: false }; // filter: { kind, name }
+      const state = { range: 'all', sort: 'date', dir: -1, log: false, group: 'topic', filter: null, rulesOpen: false, featTopic: 'all', matchOpen: false, radarOpen: false, radarError: '' }; // filter: { kind, name }
       const charts = [];
 
       el.innerHTML = `
@@ -706,7 +866,8 @@
           ${HTUtil.block({
             icon: 'chart',
             title: 'Instagram',
-            actions: `<button class="btn btn-ghost btn-sm" data-ref="export" hidden>${icon('download', 16)} Unduh CSV</button>
+            actions: `<button class="btn btn-ghost btn-sm" data-ref="copy-ai" hidden>${icon('copy', 16)} Salin ringkasan untuk AI</button>
+                      <button class="btn btn-ghost btn-sm" data-ref="export" hidden>${icon('download', 16)} Unduh CSV</button>
                       <button class="btn btn-ghost btn-sm" data-ref="clear" hidden>${icon('trash', 16)} Hapus data</button>`,
             body: `<div data-ref="live"></div>
             <div data-ref="msg"></div>`,
@@ -825,6 +986,65 @@
         save();
         message('');
         render();
+      });
+
+      $('copy-ai').addEventListener('click', async () => {
+        const list = visible();
+        if (!list.length) return message('Tidak ada post pada periode ini.', true);
+        const med = median(list.map(score));
+        const toolRules = rulesFor('tool');
+        const topicRules = rulesFor('topic');
+        const hasTool = (p) => topicsOf(p, toolRules, GROUPS.tool.fallback)[0] !== GROUPS.tool.fallback;
+        const counts = new Map();
+        for (const p of list) counts.set(p.type || '', (counts.get(p.type || '') || 0) + 1);
+        const [domType, domN] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] || ['', 0];
+        const sameType = !!domType && domN / list.length >= 0.7 && domN < list.length;
+        const base = sameType ? list.filter((p) => (p.type || '') === domType) : list;
+        const followers = live?.account?.followers ?? hist.followers[hist.followers.length - 1]?.[1];
+        const since = Date.now() - 7 * 864e5;
+        const first = hist.followers.find((f) => Date.parse(f[0]) >= since);
+        const text = buildSummary({
+          list,
+          med,
+          hasViews: list.some((p) => p.views != null),
+          rangeLabel: state.range === 'all' ? 'semua waktu' : `${state.range} hari terakhir`,
+          followers,
+          f7: first && followers != null ? followers - first[1] : null,
+          hitRate: med ? list.filter((p) => score(p) >= med * OUTLIER).length / list.length : null,
+          shareMed: median(list.map(RATES.share.fn)),
+          topicRows: topicStats(list, topicRules, med, GROUPS.topic.fallback, GROUPS.topic.fallbackVerdict),
+          toolRows: topicStats(list, toolRules, med, GROUPS.tool.fallback, GROUPS.tool.fallbackVerdict),
+          featRows: captionFeatures(base, hasTool),
+          domType,
+          sameType,
+          time: timeSlots(list, med),
+          matchRows: matchBuckets(base, parseMatches(matchText), med),
+          topicOf: (p) => topicsOf(p, topicRules, GROUPS.topic.fallback).join(', '),
+          toolOf: (p) => topicsOf(p, toolRules, GROUPS.tool.fallback).join(', '),
+        });
+        let ok = false;
+        try {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        } catch (_) {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.cssText = 'position:fixed;opacity:0';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            ok = document.execCommand('copy');
+          } catch (_e) {
+            ok = false;
+          }
+          ta.remove();
+        }
+        message(
+          ok
+            ? `Ringkasan ${nf.format(text.length)} karakter (${list.length} post) sudah disalin. Tempel ke AI pilihanmu bersama pertanyaanmu.`
+            : 'Gagal menyalin otomatis. Izinkan akses clipboard di browser lalu coba lagi.',
+          !ok
+        );
       });
 
       $('export').addEventListener('click', () => {
@@ -1038,7 +1258,7 @@
       }
 
       function render() {
-        $('clear').hidden = $('export').hidden = !posts.length;
+        $('clear').hidden = $('export').hidden = $('copy-ai').hidden = !posts.length;
         charts.length = 0;
         if (!posts.length) {
           dash.innerHTML = '';
@@ -1090,6 +1310,12 @@
         const matches = parseMatches(matchText);
         const matchRows = matchBuckets(featBase, matches, med);
         const matchEditOpen = state.matchOpen || !matches.length;
+        const topicRulesNow = rulesFor('topic');
+        const radarRows = radar ? topicStats(list, topicRulesNow, med, GROUPS.topic.fallback, GROUPS.topic.fallbackVerdict) : [];
+        const radarAgeDays = radar?.date ? Math.floor((Date.now() - Date.parse(radar.date + 'T00:00:00+07:00')) / 864e5) : null;
+        const radarOpen = state.radarOpen || !radar;
+        const knownEnds = new Set(parseMatches(matchText).map((m) => m.end));
+        const newRadarMatches = radar ? radar.matches.filter((m) => !knownEnds.has(parseMatches(m.end)[0].end)) : [];
 
         dash.innerHTML = `
           <div class="stack">
@@ -1131,6 +1357,58 @@
                   ? `<ul class="pulse-insights">${insightItems.map((t) => `<li>${t}</li>`).join('')}</ul>`
                   : '<p class="help">Insight muncul setelah ada cukup post untuk dibandingkan.</p>'
               }<p class="help pulse-note">Sinyal awal membaca share rate post terbaru selama ${SIGNAL_WINDOW_H} jam pertama (minimal ${SIGNAL_MIN_VIEWS} views) dan hanya muncul untuk post yang diunggah setelah Pulse tersambung. Ambang 1% masih dugaan dari data post yang sudah selesai; ubah sesuai pengamatanmu.</p>`,
+            })}
+            ${HTUtil.block({
+              icon: 'eye',
+              title: 'Radar tren',
+              actions: `<button class="btn btn-ghost btn-sm" data-ref="radar-toggle" aria-expanded="${radarOpen}">${icon('upload', 16)} Impor radar</button>`,
+              body: `
+                <div class="pulse-rules" data-ref="radar-editor"${radarOpen ? '' : ' hidden'}>
+                  <label class="help" for="pulse-radar-text">Tempel hasil riset tren (format JSON dari riset harian). Pulse mencocokkan tiap tren dengan topik di akunmu. Disimpan hanya di browser ini.</label>
+                  <textarea id="pulse-radar-text" data-ref="radar-text" rows="6" spellcheck="false" placeholder='{"date":"2026-12-08","trends":[{"title":"...","keywords":["..."]}],"ideas":[],"matches":[]}'></textarea>
+                  ${state.radarError ? `<p class="notice notice-warn">${escapeHtml(state.radarError)}</p>` : ''}
+                  <div class="action-group">
+                    <button class="btn btn-primary btn-sm" data-ref="radar-import">Impor</button>
+                    ${radar ? '<button class="btn btn-ghost btn-sm" data-ref="radar-clear">Hapus radar</button>' : ''}
+                  </div>
+                </div>
+                ${
+                  radar
+                    ? `<p class="help pulse-note">Radar ${radar.date ? escapeHtml(radar.date) : 'tanpa tanggal'}${
+                        radarAgeDays != null && radarAgeDays > RADAR_STALE_DAYS ? ` · <strong>sudah ${radarAgeDays} hari, tren cepat basi</strong>` : ''
+                      }.</p>
+                      ${
+                        radar.trends.length
+                          ? `<div class="pulse-table-wrap"><table class="pulse-table">
+                              <thead><tr><th>Tren</th><th>Topik di akunmu</th><th>Status</th></tr></thead>
+                              <tbody>${radar.trends
+                                .map((t) => {
+                                  const st = radarStatus(t, radarRows, topicRulesNow, GROUPS.topic.fallback);
+                                  return `<tr>
+                                    <td><strong>${escapeHtml(t.title)}</strong>${t.note ? `<br><span class="dim">${escapeHtml(t.note)}</span>` : ''}${t.source ? `<br><span class="dim">Sumber: ${escapeHtml(t.source)}</span>` : ''}</td>
+                                    <td>${st.topic ? `${escapeHtml(st.topic)}<br><span class="dim">${st.n} post · ${times(st.lift)} median</span>` : '–'}</td>
+                                    <td><span class="badge ${st.cls}">${st.label}</span></td>
+                                  </tr>`;
+                                })
+                                .join('')}</tbody>
+                            </table></div>`
+                          : ''
+                      }
+                      ${
+                        radar.ideas.length
+                          ? `<h3>Ide video</h3><ul class="pulse-insights">${radar.ideas
+                              .map((i) => `<li><strong>${escapeHtml(i.title)}</strong>${i.hook ? `<br>Hook: ${escapeHtml(i.hook)}` : ''}${i.why ? `<br><span class="dim">${escapeHtml(i.why)}</span>` : ''}</li>`)
+                              .join('')}</ul>`
+                          : ''
+                      }
+                      ${
+                        newRadarMatches.length
+                          ? `<div class="action-group"><button class="btn btn-secondary btn-sm" data-ref="radar-addmatches">${icon('upload', 16)} Tambah ${newRadarMatches.length} laga ke jadwal</button></div>`
+                          : ''
+                      }
+                      <p class="help pulse-note">"Cocok dan terbukti" berarti topik itu sudah Lanjutkan di datamu. Status ini membaca data akunmu, bukan meramal tren, dan tren cepat basi: pakai dalam 1–3 hari.</p>`
+                    : '<p class="help pulse-note">Belum ada radar. Impor hasil riset tren harian untuk melihat mana yang cocok dengan topik terbukti di akunmu.</p>'
+                }`,
             })}
             ${HTUtil.block({
               icon: 'tag',
@@ -1331,6 +1609,35 @@
             signal = v;
             store(SIGNAL_KEY, v);
           }
+          render();
+        });
+        $('radar-toggle').addEventListener('click', () => {
+          state.radarOpen = !state.radarOpen;
+          render();
+        });
+        $('radar-import').addEventListener('click', () => {
+          const r = parseRadar($('radar-text').value);
+          if (!r.ok) {
+            state.radarError = r.error;
+            state.radarOpen = true;
+            return render();
+          }
+          radar = r.data;
+          state.radarError = '';
+          state.radarOpen = false;
+          store(RADAR_KEY, JSON.stringify(radar));
+          render();
+        });
+        $('radar-clear')?.addEventListener('click', () => {
+          radar = null;
+          state.radarError = '';
+          store(RADAR_KEY, null);
+          render();
+        });
+        $('radar-addmatches')?.addEventListener('click', () => {
+          const add = newRadarMatches.map((m) => `${m.end} | ${m.label}`.trim());
+          matchText = [matchText.trim(), ...add].filter(Boolean).join('\n');
+          store(MATCH_KEY, matchText);
           render();
         });
         $('match-toggle').addEventListener('click', () => {
