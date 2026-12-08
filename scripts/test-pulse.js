@@ -10,7 +10,7 @@ let src = fs.readFileSync(file, 'utf8');
 const end = src.lastIndexOf('})();');
 src =
   src.slice(0, end) +
-  ';globalThis.__pulse={parseTopics,topicsOf,migrateRules,DEFAULT_TOPICS,DEFAULT_TOOLS,LEGACY_DEFAULTS,earlySignal,captionFeatures,recordHistory,postKey,MIN_GROUP,topicStats,parseMatches,matchContext,matchBuckets,followRate,hookOf,buildSummary,timeSlots};' +
+  ';globalThis.__pulse={parseTopics,topicsOf,migrateRules,DEFAULT_TOPICS,DEFAULT_TOOLS,LEGACY_DEFAULTS,earlySignal,captionFeatures,recordHistory,postKey,MIN_GROUP,topicStats,parseMatches,matchContext,matchBuckets,followRate,hookOf,buildSummary,timeSlots,parseRadar,radarStatus};' +
   src.slice(end);
 const ctx = { HTUtil: { icon() {}, escapeHtml: (x) => x }, HT: { register() {} }, localStorage: {}, Intl, console };
 ctx.globalThis = ctx;
@@ -212,5 +212,44 @@ assert.ok(!/https?:\/\//.test(txt), 'tanpa URL');
 assert.ok(txt.includes('## Yang saya minta dari kamu') && txt.includes('jangan mengarang angka'));
 assert.ok(P.buildSummary({ ...sumCtx, question: 'Apa saja?' }).includes('Apa saja?'));
 assert.ok(!/NaN|undefined|Infinity/.test(txt), 'tidak ada nilai rusak');
+
+// ---------- radar tren ----------
+const radarJson = {
+  date: '2026-12-08',
+  trends: [
+    { title: 'Liverpool vs Sunderland hype', note: 'Ramai di X', keywords: ['liverpool', 'anfield'], source: 'X' },
+    { title: 'Topik baru tak dikenal', keywords: ['zzz'] },
+    { title: 'Komedi pelatih', keywords: ['komedi'] },
+    { title: '', keywords: [] },
+  ],
+  ideas: [{ title: 'Ide A', hook: 'Hook A', why: 'Alasan' }, { hook: 'tanpa judul' }],
+  matches: [{ end: '2026-12-09 02:00', label: 'Laga X' }, { end: 'bukan tanggal', label: 'rusak' }],
+};
+const rr = P.parseRadar('Ini hasilnya:\n```json\n' + JSON.stringify(radarJson) + '\n```\nselesai');
+assert.ok(rr.ok, 'JSON dalam code fence diterima');
+assert.strictEqual(rr.data.trends.length, 3, 'tren tanpa judul dibuang');
+assert.strictEqual(rr.data.ideas.length, 1, 'ide tanpa judul dibuang');
+assert.strictEqual(rr.data.matches.length, 1, 'laga dengan tanggal rusak dibuang');
+assert.strictEqual(rr.data.date, '2026-12-08');
+assert.strictEqual(P.parseRadar('bukan json').ok, false);
+assert.strictEqual(P.parseRadar('{"a": ').ok, false);
+assert.strictEqual(P.parseRadar('{"trends":[]}').ok, false, 'radar kosong ditolak');
+const longTitle = P.parseRadar(JSON.stringify({ trends: [{ title: 'x'.repeat(500), keywords: Array(30).fill('k') }] }));
+assert.strictEqual(longTitle.data.trends[0].title.length, 120);
+assert.strictEqual(longTitle.data.trends[0].keywords.length, 10);
+assert.strictEqual(P.parseRadar(JSON.stringify({ trends: Array(40).fill({ title: 't' }) })).data.trends.length, 12);
+assert.ok(P.parseRadar('{"trends":[{"title":"<img src=x onerror=alert(1)>"}]}').ok, 'HTML dibiarkan sebagai teks; di-escape saat render');
+
+const rrules = P.parseTopics('Liverpool: liverpool, anfield\nKomedi: komedi\nLemah: lemahkata');
+const rrows = [
+  { name: 'Liverpool', n: 10, lift: 2, verdict: { label: 'Lanjutkan' } },
+  { name: 'Komedi', n: 2, lift: 1, verdict: { label: 'Uji lagi' } },
+  { name: 'Lemah', n: 6, lift: 0.3, verdict: { label: 'Kurangi' } },
+];
+assert.strictEqual(P.radarStatus(rr.data.trends[0], rrows, rrules, 'Lainnya').label, 'Cocok dan terbukti');
+assert.strictEqual(P.radarStatus(rr.data.trends[0], rrows, rrules, 'Lainnya').topic, 'Liverpool');
+assert.strictEqual(P.radarStatus(rr.data.trends[1], rrows, rrules, 'Lainnya').label, 'Belum pernah dicoba');
+assert.strictEqual(P.radarStatus(rr.data.trends[2], rrows, rrules, 'Lainnya').label, 'Uji dulu');
+assert.strictEqual(P.radarStatus({ title: 'x', keywords: ['lemahkata'] }, rrows, rrules, 'Lainnya').label, 'Lemah di akunmu');
 
 console.log('pulse OK');
