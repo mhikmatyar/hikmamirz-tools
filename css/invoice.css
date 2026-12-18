@@ -129,7 +129,7 @@
 
 @media screen and (max-width: 1080px) {
   .inv-workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1193,7 +1193,7 @@
 
 @media screen and (max-width: 1080px) {
   .inv-workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
   .inv-preview-wrapper {
@@ -1316,7 +1316,7 @@
 
   /* Items Table in form */
   .inv-items-table {
-    min-width: 440px;
+    min-width: 520px;
   }
 
   .inv-items-table th,
@@ -1822,4 +1822,8 @@
   background: rgba(16, 185, 129, 0.12) !important;
   color: #10b981 !important;
   border: 1px solid rgba(16, 185, 129, 0.35) !important;
+}
+
+.inv-workspace > * {
+  min-width: 0;
 }
