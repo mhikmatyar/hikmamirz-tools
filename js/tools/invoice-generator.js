@@ -360,6 +360,7 @@ HT.register('invoice-generator', {
           { description: 'On-Site Technical Support', quantity: 1, unitPrice: 400 },
         ],
         taxPercentage: 10,
+        taxName: 'PPN',
         discount: 0,
         notes: 'Pembayaran jatuh tempo sesuai tanggal tertera.\nHarap cantumkan nomor faktur pada referensi transfer pembayaran.',
         options: {
@@ -403,6 +404,30 @@ HT.register('invoice-generator', {
     }
 
 
+    // Pilihan pajak bawaan; nama dan tarif tetap bisa diubah manual (Custom)
+    const TAX_PRESETS = [
+      { id: 'none', name: '', rate: 0, label: 'Tanpa pajak' },
+      { id: 'ppn11', name: 'PPN', rate: 11, label: 'PPN 11%' },
+      { id: 'ppn12', name: 'PPN', rate: 12, label: 'PPN 12%' },
+      { id: 'pph23', name: 'PPh 23', rate: 2, label: 'PPh 23 (2%)' },
+      { id: 'pph21', name: 'PPh 21', rate: 5, label: 'PPh 21 (5%)' },
+      { id: 'pphfinal', name: 'PPh Final', rate: 0.5, label: 'PPh Final UMKM (0,5%)' },
+    ];
+
+    function detectTaxPreset(inv) {
+      const rate = Number(inv.taxPercentage) || 0;
+      const name = (inv.taxName || '').trim();
+      const hit = TAX_PRESETS.find((t) => t.rate === rate && t.name === name);
+      return hit ? hit.id : 'custom';
+    }
+
+    function itemDescHtml(item) {
+      const d = (item.detail || '').trim();
+      return d
+        ? `<div style="font-size: 0.78rem; font-weight: 400; color: #6b7280; margin-top: 2px; white-space: pre-line;">${escapeHtml(d)}</div>`
+        : '';
+    }
+
     // Hitung ringkasan angka termasuk kalkulasi Termin / DP opsional
     function computeTotals(inv) {
       const subtotal = (inv.items || []).reduce((sum, item) => {
@@ -430,7 +455,7 @@ HT.register('invoice-generator', {
         balanceDue = Math.max(0, grandTotal - dpAmount);
       }
 
-      return { subtotal, taxAmount, taxRate, discount, grandTotal, dpAmount, balanceDue };
+      return { subtotal, taxAmount, taxRate, taxName: (inv.taxName || '').trim(), discount, grandTotal, dpAmount, balanceDue };
     }
 
     // Helper kompresi gambar lokal (QRIS, Tanda Tangan, Stempel)
@@ -1349,6 +1374,7 @@ HT.register('invoice-generator', {
                     <tr>
                       <td>
                         <input class="inv-input inp-item-desc" data-index="${i}" value="${escapeHtml(item.description)}" placeholder="Nama layanan...">
+                        <textarea class="inv-textarea inp-item-detail" data-index="${i}" rows="2" style="margin-top: 6px; font-size: 0.82rem;" placeholder="Deskripsi layanan (opsional)...">${escapeHtml(item.detail || '')}</textarea>
                       </td>
                       <td>
                         <input class="inv-input inp-item-qty" type="number" min="1" step="1" data-index="${i}" value="${item.quantity}">
@@ -1373,9 +1399,24 @@ HT.register('invoice-generator', {
               <!-- Tax & Discount -->
               <div class="inv-field-row" style="margin-top: 10px;">
                 <label class="inv-field">
-                  <span class="inv-label">${i18n.tax} (%)</span>
-                  <input class="inv-input" type="number" min="0" max="100" step="0.5" id="inp-tax" value="${currentInvoice.taxPercentage}" placeholder="10">
+                  <span class="inv-label">Jenis ${i18n.tax}</span>
+                  <select class="inv-input" id="sel-tax-preset">
+                    ${TAX_PRESETS.map((t) => `<option value="${t.id}" ${detectTaxPreset(currentInvoice) === t.id ? 'selected' : ''}>${t.label}</option>`).join('')}
+                    <option value="custom" ${detectTaxPreset(currentInvoice) === 'custom' ? 'selected' : ''}>Custom (ubah sendiri)</option>
+                  </select>
                 </label>
+              </div>
+              <div class="inv-field-row" style="margin-top: 10px;">
+                <label class="inv-field">
+                  <span class="inv-label">Nama ${i18n.tax}</span>
+                  <input class="inv-input" type="text" id="inp-tax-name" value="${escapeHtml(currentInvoice.taxName || '')}" placeholder="${i18n.tax}">
+                </label>
+                <label class="inv-field">
+                  <span class="inv-label">Tarif ${i18n.tax} (%)</span>
+                  <input class="inv-input" type="number" min="0" max="100" step="0.1" id="inp-tax" value="${currentInvoice.taxPercentage}" placeholder="10">
+                </label>
+              </div>
+              <div class="inv-field-row" style="margin-top: 10px;">
                 <label class="inv-field">
                   <span class="inv-label">${i18n.discount} (${curr.symbol})</span>
                   <input class="inv-input" type="number" min="0" step="any" id="inp-discount" value="${currentInvoice.discount}" placeholder="0">
@@ -1505,7 +1546,7 @@ HT.register('invoice-generator', {
                       return `
                       <tr>
                         <td class="t-center" style="color: #9ca3af; font-size: 0.8rem;">${idx + 1}</td>
-                        <td><strong>${escapeHtml(item.description || (opts.language === 'id' ? 'Layanan' : 'Service Item'))}</strong></td>
+                        <td><strong>${escapeHtml(item.description || (opts.language === 'id' ? 'Layanan' : 'Service Item'))}</strong>${itemDescHtml(item)}</td>
                         <td class="t-center">${item.quantity}</td>
                         <td class="t-right">${formatMoney(item.unitPrice, currentInvoice.currency)}</td>
                         <td class="t-right"><strong>${formatMoney(totalItem, currentInvoice.currency)}</strong></td>
@@ -1526,7 +1567,7 @@ HT.register('invoice-generator', {
                     totals.taxRate > 0
                       ? `
                     <div class="inv-summary-row">
-                      <span>${i18n.tax} (${totals.taxRate}%)</span>
+                      <span>${escapeHtml(totals.taxName || i18n.tax)} (${totals.taxRate}%)</span>
                       <span>${formatMoney(totals.taxAmount, currentInvoice.currency)}</span>
                     </div>
                   `
@@ -2389,6 +2430,16 @@ HT.register('invoice-generator', {
           };
         });
 
+        el.querySelectorAll('.inp-item-detail').forEach((inp) => {
+          inp.oninput = () => {
+            const i = Number(inp.dataset.index);
+            if (currentInvoice.items[i]) {
+              currentInvoice.items[i].detail = inp.value;
+              updateLivePreview();
+            }
+          };
+        });
+
         el.querySelectorAll('.inp-item-qty').forEach((inp) => {
           inp.oninput = () => {
             const i = Number(inp.dataset.index);
@@ -2426,17 +2477,41 @@ HT.register('invoice-generator', {
         const btnAddItem = el.querySelector('#btn-add-item');
         if (btnAddItem) {
           btnAddItem.onclick = () => {
-            currentInvoice.items.push({ description: 'New Service Item', quantity: 1, unitPrice: 500 });
+            currentInvoice.items.push({ description: 'New Service Item', detail: '', quantity: 1, unitPrice: 500 });
             renderApp();
           };
         }
 
         // Tax & Discount
         const inpTax = el.querySelector('#inp-tax');
+        const inpTaxName = el.querySelector('#inp-tax-name');
+        const selTax = el.querySelector('#sel-tax-preset');
         if (inpTax) {
           inpTax.oninput = () => {
             currentInvoice.taxPercentage = Number(inpTax.value) || 0;
+            if (selTax) selTax.value = detectTaxPreset(currentInvoice);
             updateLivePreview();
+          };
+        }
+        if (inpTaxName) {
+          inpTaxName.oninput = () => {
+            currentInvoice.taxName = inpTaxName.value;
+            if (selTax) selTax.value = detectTaxPreset(currentInvoice);
+            updateLivePreview();
+          };
+        }
+        if (selTax) {
+          selTax.onchange = () => {
+            const t = TAX_PRESETS.find((x) => x.id === selTax.value);
+            if (t) {
+              currentInvoice.taxName = t.name;
+              currentInvoice.taxPercentage = t.rate;
+              if (inpTax) inpTax.value = t.rate;
+              if (inpTaxName) inpTaxName.value = t.name;
+              updateLivePreview();
+            } else if (inpTaxName) {
+              inpTaxName.focus();
+            }
           };
         }
 
@@ -2801,7 +2876,7 @@ HT.register('invoice-generator', {
             return `
             <tr>
               <td class="t-center" style="color: #9ca3af; font-size: 0.8rem;">${idx + 1}</td>
-              <td><strong>${escapeHtml(item.description || (opts.language === 'id' ? 'Layanan' : 'Service Item'))}</strong></td>
+              <td><strong>${escapeHtml(item.description || (opts.language === 'id' ? 'Layanan' : 'Service Item'))}</strong>${itemDescHtml(item)}</td>
               <td class="t-center">${item.quantity}</td>
               <td class="t-right">${formatMoney(item.unitPrice, currentInvoice.currency)}</td>
               <td class="t-right"><strong>${formatMoney(totalItem, currentInvoice.currency)}</strong></td>
@@ -2824,7 +2899,7 @@ HT.register('invoice-generator', {
               totals.taxRate > 0
                 ? `
               <div class="inv-summary-row">
-                <span>${i18n.tax} (${totals.taxRate}%)</span>
+                <span>${escapeHtml(totals.taxName || i18n.tax)} (${totals.taxRate}%)</span>
                 <span>${formatMoney(totals.taxAmount, currentInvoice.currency)}</span>
               </div>
             `
