@@ -359,8 +359,9 @@ HT.register('invoice-generator', {
           { description: 'Data Analytics Report', quantity: 2, unitPrice: 750 },
           { description: 'On-Site Technical Support', quantity: 1, unitPrice: 400 },
         ],
-        taxPercentage: 10,
+        taxPercentage: 11,
         taxName: 'PPN',
+        taxDeduct: false,
         discount: 0,
         notes: 'Pembayaran jatuh tempo sesuai tanggal tertera.\nHarap cantumkan nomor faktur pada referensi transfer pembayaran.',
         options: {
@@ -406,18 +407,19 @@ HT.register('invoice-generator', {
 
     // Pilihan pajak bawaan; nama dan tarif tetap bisa diubah manual (Custom)
     const TAX_PRESETS = [
-      { id: 'none', name: '', rate: 0, label: 'Tanpa pajak' },
-      { id: 'ppn11', name: 'PPN', rate: 11, label: 'PPN 11%' },
-      { id: 'ppn12', name: 'PPN', rate: 12, label: 'PPN 12%' },
-      { id: 'pph23', name: 'PPh 23', rate: 2, label: 'PPh 23 (2%)' },
-      { id: 'pph21', name: 'PPh 21', rate: 5, label: 'PPh 21 (5%)' },
-      { id: 'pphfinal', name: 'PPh Final', rate: 0.5, label: 'PPh Final UMKM (0,5%)' },
+      { id: 'none', name: '', rate: 0, deduct: false, label: 'Tanpa pajak' },
+      { id: 'ppn11', name: 'PPN', rate: 11, deduct: false, label: 'PPN 11%' },
+      { id: 'ppn12', name: 'PPN', rate: 12, deduct: false, label: 'PPN 12%' },
+      { id: 'pph23', name: 'PPh 23', rate: 2, deduct: true, label: 'PPh 23 (2%, dipotong)' },
+      { id: 'pph21', name: 'PPh 21', rate: 5, deduct: true, label: 'PPh 21 (5%, dipotong)' },
+      { id: 'pphfinal', name: 'PPh Final', rate: 0.5, deduct: true, label: 'PPh Final UMKM (0,5%, dipotong)' },
     ];
 
     function detectTaxPreset(inv) {
       const rate = Number(inv.taxPercentage) || 0;
       const name = (inv.taxName || '').trim();
-      const hit = TAX_PRESETS.find((t) => t.rate === rate && t.name === name);
+      const deduct = !!inv.taxDeduct;
+      const hit = TAX_PRESETS.find((t) => t.rate === rate && t.name === name && t.deduct === deduct);
       return hit ? hit.id : 'custom';
     }
 
@@ -439,7 +441,8 @@ HT.register('invoice-generator', {
       const taxRate = Number(inv.taxPercentage) || 0;
       const taxAmount = (subtotal * taxRate) / 100;
       const discount = Number(inv.discount) || 0;
-      const grandTotal = Math.max(0, subtotal + taxAmount - discount);
+      const taxDeduct = !!inv.taxDeduct;
+      const grandTotal = Math.max(0, subtotal + (taxDeduct ? -taxAmount : taxAmount) - discount);
 
       const opts = getInvoiceOptions(inv);
       let dpAmount = 0;
@@ -455,7 +458,7 @@ HT.register('invoice-generator', {
         balanceDue = Math.max(0, grandTotal - dpAmount);
       }
 
-      return { subtotal, taxAmount, taxRate, taxName: (inv.taxName || '').trim(), discount, grandTotal, dpAmount, balanceDue };
+      return { subtotal, taxAmount, taxRate, taxDeduct, taxName: (inv.taxName || '').trim(), discount, grandTotal, dpAmount, balanceDue };
     }
 
     // Helper kompresi gambar lokal (QRIS, Tanda Tangan, Stempel)
@@ -1405,6 +1408,13 @@ HT.register('invoice-generator', {
                     <option value="custom" ${detectTaxPreset(currentInvoice) === 'custom' ? 'selected' : ''}>Custom (ubah sendiri)</option>
                   </select>
                 </label>
+                <label class="inv-field">
+                  <span class="inv-label">Efek ke total</span>
+                  <select class="inv-input" id="sel-tax-mode">
+                    <option value="add" ${!currentInvoice.taxDeduct ? 'selected' : ''}>Menambah total</option>
+                    <option value="deduct" ${currentInvoice.taxDeduct ? 'selected' : ''}>Mengurangi total (dipotong)</option>
+                  </select>
+                </label>
               </div>
               <div class="inv-field-row" style="margin-top: 10px;">
                 <label class="inv-field">
@@ -1568,7 +1578,7 @@ HT.register('invoice-generator', {
                       ? `
                     <div class="inv-summary-row">
                       <span>${escapeHtml(totals.taxName || i18n.tax)} (${totals.taxRate}%)</span>
-                      <span>${formatMoney(totals.taxAmount, currentInvoice.currency)}</span>
+                      <span>${totals.taxDeduct ? '-' : ''}${formatMoney(totals.taxAmount, currentInvoice.currency)}</span>
                     </div>
                   `
                       : ''
@@ -2488,7 +2498,7 @@ HT.register('invoice-generator', {
         const selTax = el.querySelector('#sel-tax-preset');
         if (inpTax) {
           inpTax.oninput = () => {
-            currentInvoice.taxPercentage = Number(inpTax.value) || 0;
+            currentInvoice.taxPercentage = Math.min(100, Math.max(0, Number(inpTax.value) || 0));
             if (selTax) selTax.value = detectTaxPreset(currentInvoice);
             updateLivePreview();
           };
@@ -2500,14 +2510,25 @@ HT.register('invoice-generator', {
             updateLivePreview();
           };
         }
+        const selTaxMode = el.querySelector('#sel-tax-mode');
+        if (selTaxMode) {
+          selTaxMode.onchange = () => {
+            currentInvoice.taxDeduct = selTaxMode.value === 'deduct';
+            if (selTax) selTax.value = detectTaxPreset(currentInvoice);
+            updateLivePreview();
+            renderApp();
+          };
+        }
         if (selTax) {
           selTax.onchange = () => {
             const t = TAX_PRESETS.find((x) => x.id === selTax.value);
             if (t) {
               currentInvoice.taxName = t.name;
               currentInvoice.taxPercentage = t.rate;
+              currentInvoice.taxDeduct = t.deduct;
               if (inpTax) inpTax.value = t.rate;
               if (inpTaxName) inpTaxName.value = t.name;
+              if (selTaxMode) selTaxMode.value = t.deduct ? 'deduct' : 'add';
               updateLivePreview();
             } else if (inpTaxName) {
               inpTaxName.focus();
@@ -2900,7 +2921,7 @@ HT.register('invoice-generator', {
                 ? `
               <div class="inv-summary-row">
                 <span>${escapeHtml(totals.taxName || i18n.tax)} (${totals.taxRate}%)</span>
-                <span>${formatMoney(totals.taxAmount, currentInvoice.currency)}</span>
+                <span>${totals.taxDeduct ? '-' : ''}${formatMoney(totals.taxAmount, currentInvoice.currency)}</span>
               </div>
             `
                 : ''
