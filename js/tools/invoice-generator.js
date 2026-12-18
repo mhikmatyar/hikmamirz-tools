@@ -873,24 +873,19 @@ HT.register('invoice-generator', {
       };
     }
 
-    // Aksi 1-Click WhatsApp Tagihan
-    function sendWhatsAppInvoice(inv) {
+    // Mode isi pesan WhatsApp: 'full' (rincian lengkap) atau 'short' (ringkas)
+    function getWaMode() {
+      try {
+        return localStorage.getItem('flowly_wa_mode') === 'short' ? 'short' : 'full';
+      } catch (e) {
+        return 'full';
+      }
+    }
+
+    // Susun teks invoice siap tempel ke WhatsApp
+    function buildInvoiceText(inv, mode) {
       const totals = computeTotals(inv);
       const opts = getInvoiceOptions(inv);
-      let phone = (inv.client?.phone || '').replace(/[^0-9+]/g, '');
-
-      if (!phone) {
-        const entered = prompt('Masukkan nomor WhatsApp klien (contoh: 08123456789 atau +60123456789):', '');
-        if (!entered) return;
-        phone = entered.replace(/[^0-9+]/g, '');
-      }
-
-      if (phone.startsWith('0')) {
-        phone = '62' + phone.slice(1);
-      } else if (phone.startsWith('+')) {
-        phone = phone.slice(1);
-      }
-
       const docTitle =
         opts.docType === 'quotation'
           ? opts.language === 'id'
@@ -905,6 +900,54 @@ HT.register('invoice-generator', {
           : 'Invoice';
 
       let text = '';
+      if (mode === 'full') {
+        const en = opts.language === 'en';
+        const money = (v) => formatMoney(v, inv.currency);
+        text = en ? `Hello *${inv.client?.name || 'Customer'}*,\n\n` : `Halo *${inv.client?.name || 'Bapak/Ibu'}*,\n\n`;
+        text += en
+          ? `Here are the details for ${docTitle} from *${state.business.name}*:\n`
+          : `Berikut kami kirimkan rincian ${docTitle} dari *${state.business.name}*:\n`;
+        text += `📄 ${en ? 'Number' : 'Nomor'}: *${inv.invoiceNumber}*\n`;
+        text += `📅 ${en ? 'Date Issued' : 'Tanggal'}: ${formatDateDisplay(inv.dateIssued, opts.language)}\n`;
+        if (opts.docType !== 'receipt') {
+          text += `⏰ ${en ? 'Due Date' : 'Jatuh Tempo'}: ${formatDateDisplay(inv.dueDate, opts.language)}\n`;
+        }
+        text += `\n*${en ? 'Details' : 'Rincian'}:*\n`;
+        (inv.items || []).forEach((item, i) => {
+          const qty = Number(item.quantity) || 0;
+          const price = Number(item.unitPrice) || 0;
+          text += `${i + 1}. ${item.description || (en ? 'Service Item' : 'Layanan')}\n`;
+          const d = (item.detail || '').trim();
+          if (d) text += `   _${d.replace(/\n+/g, ' ')}_\n`;
+          text += `   ${qty} x ${money(price)} = ${money(qty * price)}\n`;
+        });
+        text += `\nSubtotal: ${money(totals.subtotal)}\n`;
+        if (totals.taxRate > 0) {
+          text += `${totals.taxName || (en ? 'Tax' : 'Pajak')} (${totals.taxRate}%): ${totals.taxDeduct ? '-' : ''}${money(totals.taxAmount)}\n`;
+        }
+        if (totals.discount > 0) {
+          text += `${en ? 'Discount' : 'Diskon'}: -${money(totals.discount)}\n`;
+        }
+        text += `💰 *${en ? 'Total Amount' : 'Total Tagihan'}: ${money(totals.grandTotal)}*\n`;
+        if (opts.enableDP) {
+          text += `🔹 ${en ? 'Down Payment (DP)' : 'Uang Muka (DP)'}: *${money(totals.dpAmount)}*\n`;
+          text += `🔸 ${en ? 'Balance Due' : 'Sisa Tagihan'}: *${money(totals.balanceDue)}*\n`;
+        }
+        if (state.business.bankName) {
+          text += en ? `\nPayment Instructions:\n` : `\nPembayaran dapat ditransfer ke:\n`;
+          text += `🏦 ${en ? 'Bank' : 'Bank'}: *${state.business.bankName}*\n`;
+          text += `💳 ${en ? 'Account' : 'No. Rekening'}: *${state.business.accountNumber}*\n`;
+          text += `👤 ${en ? 'Name' : 'Atas Nama'}: *${state.business.accountHolder}*\n`;
+        }
+        if ((inv.notes || '').trim()) {
+          text += `\n${inv.notes.trim()}\n`;
+        }
+        text += en
+          ? `\nPlease confirm once the transfer is made. Thank you! 🙏`
+          : `\nMohon konfirmasi jika pembayaran telah dilakukan. Terima kasih atas kerja samanya! 🙏`;
+        return text;
+      }
+
       if (opts.language === 'en') {
         text = `Hello *${inv.client?.name || 'Customer'}*,\n\n`;
         text += `Here are the details for ${docTitle} from *${state.business.name}*:\n`;
@@ -946,6 +989,52 @@ HT.register('invoice-generator', {
         }
         text += `\nMohon konfirmasi jika pembayaran telah dilakukan. Terima kasih atas kerja samanya! 🙏`;
       }
+      return text;
+    }
+
+    // Salin teks invoice ke clipboard
+    function copyInvoiceText(inv) {
+      const text = buildInvoiceText(inv, getWaMode());
+      const done = () => showToast('Teks invoice disalin. Tinggal tempel di WhatsApp.');
+      const fallback = () => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          done();
+        } catch (e) {
+          alert('Gagal menyalin. Salin manual dari pratinjau.');
+        }
+        document.body.removeChild(ta);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, fallback);
+      } else {
+        fallback();
+      }
+    }
+
+    // Aksi 1-Click WhatsApp Tagihan
+    function sendWhatsAppInvoice(inv) {
+      let phone = (inv.client?.phone || '').replace(/[^0-9+]/g, '');
+
+      if (!phone) {
+        const entered = prompt('Masukkan nomor WhatsApp klien (contoh: 08123456789 atau +60123456789):', '');
+        if (!entered) return;
+        phone = entered.replace(/[^0-9+]/g, '');
+      }
+
+      if (phone.startsWith('0')) {
+        phone = '62' + phone.slice(1);
+      } else if (phone.startsWith('+')) {
+        phone = phone.slice(1);
+      }
+
+      const text = buildInvoiceText(inv, getWaMode());
 
       window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank');
     }
@@ -995,6 +1084,9 @@ HT.register('invoice-generator', {
                   ? `
                 <button class="inv-btn inv-btn-wa" id="btn-top-wa" title="Kirim penagihan via WhatsApp">
                   ${icon('whatsapp', 16)} <span>WhatsApp</span>
+                </button>
+                <button class="inv-btn" id="btn-top-copy" title="Salin teks invoice untuk ditempel di WhatsApp">
+                  ${icon('copy', 16)} <span>Salin Teks</span>
                 </button>
                 <button class="inv-btn" id="btn-save-draft" title="Simpan sebagai draft">
                   ${icon('copy', 16)} <span>Simpan Draft</span>
@@ -1472,6 +1564,13 @@ HT.register('invoice-generator', {
                 <button class="inv-btn inv-btn-sm inv-btn-wa" id="btn-share-wa" title="Kirim penagihan via WhatsApp">
                   ${icon('whatsapp', 14)} <span>WhatsApp</span>
                 </button>
+                <button class="inv-btn inv-btn-sm" id="btn-share-copy" title="Salin teks invoice untuk ditempel di WhatsApp">
+                  ${icon('copy', 14)} <span>Salin Teks</span>
+                </button>
+                <select class="inv-input" id="sel-wa-mode" title="Isi pesan WhatsApp / teks salinan" style="width: auto; padding: 4px 8px; font-size: 0.8rem;">
+                  <option value="full" ${getWaMode() === 'full' ? 'selected' : ''}>Pesan: Lengkap</option>
+                  <option value="short" ${getWaMode() === 'short' ? 'selected' : ''}>Pesan: Ringkas</option>
+                </select>
                 <button class="inv-btn inv-btn-sm" id="btn-share-email" title="Kirim via Email">
                   <span>✉ Email</span>
                 </button>
@@ -2260,6 +2359,20 @@ HT.register('invoice-generator', {
         const btnShareWA = el.querySelector('#btn-share-wa');
         if (btnShareWA) {
           btnShareWA.onclick = () => sendWhatsAppInvoice(currentInvoice);
+        }
+
+        ['#btn-top-copy', '#btn-share-copy'].forEach((sel) => {
+          const b = el.querySelector(sel);
+          if (b) b.onclick = () => copyInvoiceText(currentInvoice);
+        });
+
+        const selWaMode = el.querySelector('#sel-wa-mode');
+        if (selWaMode) {
+          selWaMode.onchange = () => {
+            try {
+              localStorage.setItem('flowly_wa_mode', selWaMode.value);
+            } catch (e) {}
+          };
         }
 
         // Mobile View Toggle Events
