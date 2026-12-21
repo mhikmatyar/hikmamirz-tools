@@ -142,6 +142,7 @@ HT.register('invoice-generator', {
         subtotal: 'Subtotal',
         tax: 'Pajak',
         discount: 'Diskon',
+        paidBefore: 'DP Sudah Dibayar',
         grandTotal: {
           invoice: 'Total Tagihan',
           quotation: 'Total Penawaran',
@@ -180,6 +181,7 @@ HT.register('invoice-generator', {
         subtotal: 'Subtotal',
         tax: 'Tax',
         discount: 'Discount',
+        paidBefore: 'Down Payment Received',
         grandTotal: {
           invoice: 'Grand Total',
           quotation: 'Total Quotation',
@@ -363,6 +365,7 @@ HT.register('invoice-generator', {
         taxName: 'PPN',
         taxDeduct: false,
         discount: 0,
+        paidAmount: 0,
         notes: 'Pembayaran jatuh tempo sesuai tanggal tertera.\nHarap cantumkan nomor faktur pada referensi transfer pembayaran.',
         options: {
           enableDP: false,
@@ -442,7 +445,8 @@ HT.register('invoice-generator', {
       const taxAmount = (subtotal * taxRate) / 100;
       const discount = Number(inv.discount) || 0;
       const taxDeduct = !!inv.taxDeduct;
-      const grandTotal = Math.max(0, subtotal + (taxDeduct ? -taxAmount : taxAmount) - discount);
+      const paid = Math.max(0, Number(inv.paidAmount) || 0);
+      const grandTotal = Math.max(0, subtotal + (taxDeduct ? -taxAmount : taxAmount) - discount - paid);
 
       const opts = getInvoiceOptions(inv);
       let dpAmount = 0;
@@ -458,7 +462,7 @@ HT.register('invoice-generator', {
         balanceDue = Math.max(0, grandTotal - dpAmount);
       }
 
-      return { subtotal, taxAmount, taxRate, taxDeduct, taxName: (inv.taxName || '').trim(), discount, grandTotal, dpAmount, balanceDue };
+      return { subtotal, taxAmount, taxRate, taxDeduct, taxName: (inv.taxName || '').trim(), discount, paid, grandTotal, dpAmount, balanceDue };
     }
 
     // Helper kompresi gambar lokal (QRIS, Tanda Tangan, Stempel)
@@ -908,6 +912,9 @@ HT.register('invoice-generator', {
           ? `Here are the details for ${docTitle} from *${state.business.name}*:\n`
           : `Berikut kami kirimkan rincian ${docTitle} dari *${state.business.name}*:\n`;
         text += `📄 ${en ? 'Number' : 'Nomor'}: *${inv.invoiceNumber}*\n`;
+        if (inv.refInvoice) {
+          text += `🔗 ${en ? 'Final payment for invoice' : 'Pelunasan untuk invoice'}: *${inv.refInvoice}*\n`;
+        }
         text += `📅 ${en ? 'Date Issued' : 'Tanggal'}: ${formatDateDisplay(inv.dateIssued, opts.language)}\n`;
         if (opts.docType !== 'receipt') {
           text += `⏰ ${en ? 'Due Date' : 'Jatuh Tempo'}: ${formatDateDisplay(inv.dueDate, opts.language)}\n`;
@@ -927,6 +934,9 @@ HT.register('invoice-generator', {
         }
         if (totals.discount > 0) {
           text += `${en ? 'Discount' : 'Diskon'}: -${money(totals.discount)}\n`;
+        }
+        if (totals.paid > 0) {
+          text += `${en ? 'Down Payment Received' : 'DP Sudah Dibayar'}: -${money(totals.paid)}\n`;
         }
         text += `💰 *${en ? 'Total Amount' : 'Total Tagihan'}: ${money(totals.grandTotal)}*\n`;
         if (opts.enableDP) {
@@ -952,6 +962,7 @@ HT.register('invoice-generator', {
         text = `Hello *${inv.client?.name || 'Customer'}*,\n\n`;
         text += `Here are the details for ${docTitle} from *${state.business.name}*:\n`;
         text += `📄 Number: *${inv.invoiceNumber}*\n`;
+        if (inv.refInvoice) text += `🔗 Final payment for invoice: *${inv.refInvoice}*\n`;
         text += `📅 Date Issued: ${formatDateDisplay(inv.dateIssued, 'en')}\n`;
         if (opts.docType !== 'receipt') {
           text += `⏰ Due Date: ${formatDateDisplay(inv.dueDate, 'en')}\n`;
@@ -972,6 +983,7 @@ HT.register('invoice-generator', {
         text = `Halo *${inv.client?.name || 'Bapak/Ibu'}*,\n\n`;
         text += `Berikut kami kirimkan rincian ${docTitle} dari *${state.business.name}*:\n`;
         text += `📄 Nomor: *${inv.invoiceNumber}*\n`;
+        if (inv.refInvoice) text += `🔗 Pelunasan untuk invoice: *${inv.refInvoice}*\n`;
         text += `📅 Tanggal: ${formatDateDisplay(inv.dateIssued, 'id')}\n`;
         if (opts.docType !== 'receipt') {
           text += `⏰ Jatuh Tempo: ${formatDateDisplay(inv.dueDate, 'id')}\n`;
@@ -1523,6 +1535,10 @@ HT.register('invoice-generator', {
                   <span class="inv-label">${i18n.discount} (${curr.symbol})</span>
                   <input class="inv-input" type="number" min="0" step="any" id="inp-discount" value="${currentInvoice.discount}" placeholder="0">
                 </label>
+                <label class="inv-field">
+                  <span class="inv-label">${i18n.paidBefore} (${curr.symbol})</span>
+                  <input class="inv-input" type="number" min="0" step="any" id="inp-paid" value="${currentInvoice.paidAmount || 0}" placeholder="0">
+                </label>
               </div>
 
               <!-- Notes & Payment Instruction -->
@@ -1688,6 +1704,16 @@ HT.register('invoice-generator', {
                     <div class="inv-summary-row">
                       <span>${i18n.discount}</span>
                       <span>-${formatMoney(totals.discount, currentInvoice.currency)}</span>
+                    </div>
+                  `
+                      : ''
+                  }
+                  ${
+                    totals.paid > 0
+                      ? `
+                    <div class="inv-summary-row">
+                      <span>${i18n.paidBefore}</span>
+                      <span>-${formatMoney(totals.paid, currentInvoice.currency)}</span>
                     </div>
                   `
                       : ''
@@ -1870,6 +1896,11 @@ HT.register('invoice-generator', {
                       )}</button>
                           <button class="inv-btn inv-btn-sm btn-edit-inv" data-id="${inv.id}" title="Buka & Edit">Edit</button>
                           <button class="inv-btn inv-btn-sm btn-print-inv" data-id="${inv.id}" title="Cetak / PDF">${icon('download', 14)}</button>
+                          ${
+                            dType === 'invoice' && getInvoiceOptions(inv).enableDP && t.dpAmount > 0 && t.dpAmount < t.grandTotal
+                              ? `<button class="inv-btn inv-btn-sm btn-settle-inv" data-id="${inv.id}" title="Buat tagihan pelunasan (sisa setelah DP)">Pelunasan</button>`
+                              : ''
+                          }
                           <button class="inv-btn inv-btn-sm btn-dup-inv" data-id="${inv.id}" title="Duplikat">${icon('copy', 14)}</button>
                           <button class="inv-btn-danger inv-btn-sm btn-del-inv" data-id="${inv.id}" title="Hapus">${icon('trash', 14)}</button>
                         </td>
@@ -2649,6 +2680,14 @@ HT.register('invoice-generator', {
           };
         }
 
+        const inpPaid = el.querySelector('#inp-paid');
+        if (inpPaid) {
+          inpPaid.oninput = () => {
+            currentInvoice.paidAmount = Math.max(0, Number(inpPaid.value) || 0);
+            updateLivePreview();
+          };
+        }
+
         const inpDiscount = el.querySelector('#inp-discount');
         if (inpDiscount) {
           inpDiscount.oninput = () => {
@@ -2782,6 +2821,36 @@ HT.register('invoice-generator', {
               renderApp();
               setTimeout(() => window.print(), 300);
             }
+          };
+        });
+
+        // Buat tagihan pelunasan (sisa setelah DP) dari invoice ber-DP
+        el.querySelectorAll('.btn-settle-inv').forEach((btn) => {
+          btn.onclick = () => {
+            const found = state.invoices.find((x) => x.id === btn.dataset.id);
+            if (!found) return;
+            const t = computeTotals(found);
+            const copy = JSON.parse(JSON.stringify(found));
+            copy.id = 'inv_' + Date.now();
+            copy.dateIssued = new Date().toISOString().slice(0, 10);
+            const due = new Date();
+            due.setDate(due.getDate() + 7);
+            copy.dueDate = due.toISOString().slice(0, 10);
+            copy.invoiceNumber = generateInvoiceNumber(copy.dateIssued, state.invoices, selectedInvFormat, 'invoice');
+            copy.docType = 'invoice';
+            copy.status = 'draft';
+            copy.refInvoice = found.invoiceNumber;
+            copy.paidAmount = (Number(found.paidAmount) || 0) + t.dpAmount;
+            copy.options = { ...(copy.options || {}), enableDP: false };
+            const idLang = (copy.language || 'id') !== 'en';
+            const note = idLang
+              ? `Pelunasan untuk invoice ${found.invoiceNumber}. DP sebesar ${formatMoney(t.dpAmount, copy.currency)} sudah dibayar.`
+              : `Final payment for invoice ${found.invoiceNumber}. Down payment of ${formatMoney(t.dpAmount, copy.currency)} has been received.`;
+            copy.notes = (copy.notes ? copy.notes + '\n' : '') + note;
+            currentInvoice = copy;
+            currentTab = 'create';
+            renderApp();
+            showToast('Tagihan pelunasan dibuat: ' + copy.invoiceNumber + ' (sisa ' + formatMoney(computeTotals(copy).grandTotal, copy.currency) + ')');
           };
         });
 
@@ -3045,6 +3114,16 @@ HT.register('invoice-generator', {
               <div class="inv-summary-row">
                 <span>${i18n.discount}</span>
                 <span>-${formatMoney(totals.discount, currentInvoice.currency)}</span>
+              </div>
+            `
+                : ''
+            }
+            ${
+              totals.paid > 0
+                ? `
+              <div class="inv-summary-row">
+                <span>${i18n.paidBefore}</span>
+                <span>-${formatMoney(totals.paid, currentInvoice.currency)}</span>
               </div>
             `
                 : ''
